@@ -32,12 +32,20 @@ Phases and gates: `docs/SYSTEM_DESIGN.md`, "Build plan". Do not start phase 3 ta
 | GROK-6 | Master briefs + supplier history | Master agent writes a `search_brief` per material; material agents put suppliers from past purchase orders first, then search for new ones; ranking sees the history | Claude | done | |
 | GROK-5 | Note extractor (optional) | After each completed call, Grok saves supplier lessons from the transcript as notes | | todo | MAZED-3 |
 
+## Approval gate (new flow, see AGENTS.md)
+
+| ID | Task | Acceptance criteria | Owner | Status | Depends on |
+| --- | --- | --- | --- | --- | --- |
+| APPROVAL-1 | Backend: stop before calling | After material agents finish, order status is `awaiting_approval` and no call job exists yet. `GET /orders/{id}/plan` returns per material: spec, search brief, supplier list (name, phone, location, source URL, previous orders). `PUT /orders/{id}/plan` saves buyer edits (spec, remove/add/reorder suppliers). `POST /orders/{id}/approve?buyer=` creates call jobs from the approved list in that order, logs a human activity row, sets `calling`. Calling before approval returns 409. Tests cover: no calls before approval, edits change the call jobs, approval starts calls | | todo | |
+| APPROVAL-2 | Web: approval screen | Order page in `awaiting_approval` shows each material with editable spec, the supplier list (phone, source link, "ordered before" badge), remove / add / move up-down, and one "Approve and start calls" button | | todo | APPROVAL-1 |
+| APPROVAL-3 | Phone numbers from Grok | `find_suppliers` returns the phone number from the supplier's own site for every supplier; suppliers without a number are flagged in the approval screen | | todo | GROK-2 |
+
 ## Mazed stream
 
 | ID | Task | Acceptance criteria | Owner | Status | Depends on |
 | --- | --- | --- | --- | --- | --- |
 | MAZED-1 | Set up the Mazed calling agent | Script and answer fields done in code (`mazed.CALL_SCRIPT`, `RESULT_FIELDS`, Claude). Left: create the agent in Mazed with that script, add the extraction fields with the same names, test call to a team phone | | doing | Mazed API docs |
-| MAZED-2 | Implement `start_call` | With `MOCK_MAZED=false`, a call job dials an allowed number and passes `call_id` as metadata | | todo | MAZED-1 |
+| MAZED-2 | Implement `start_call` | With `MOCK_MAZED=false`, a call job dials an allowed number and passes `call_id` as metadata; calls run one by one (`MAZED_MAX_CONCURRENT_CALLS=1`) | | todo | MAZED-1, Mazed API docs |
 | MAZED-3 | Implement `parse_webhook` | A real Mazed webhook payload becomes a `CallResult`; quote appears in the comparison | | todo | MAZED-2, OPS-2 |
 | MAZED-4 | Timeouts | Calls still `pending` after 3 minutes become `no_answer`, and the order moves on to compare | | todo | MAZED-2 |
 | MAZED-5 | Recorded backup results | A switch that replays saved real results if live calls fail on stage | | todo | MAZED-3 |

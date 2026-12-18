@@ -8,6 +8,31 @@ An AI agent for order planning and supplier sourcing, built at the Grok Build Ha
 
 A customer order comes in. Grok splits it into raw materials. One material agent per material finds suppliers. Mazed phones each supplier and asks for price, delivery date and payment terms. Grok compares the quotes. A human buyer picks one supplier per material. The purchase order and its payment go into an escrow contract on Avalanche (Fuji testnet), and the payment is released when delivery is confirmed. A team view shows who works on which order, flags materials that several orders share, and keeps shared supplier quotes and notes.
 
+## How the product's agents work together
+
+This is the flow the product must follow. Build every feature to fit it.
+
+```
+Order ─▶ 1. Master agent ─▶ 2. Material agents ─▶ 3. Human approval ─▶ 4. Mazed calls ─▶ 5. Compare ─▶ 6. Pick ─▶ 7. Order + escrow
+          (Grok)              (Grok, one each)       (buyer, gate)         (one by one)       (Grok)       (buyer)     (Avalanche)
+```
+
+1. **Master agent (Grok) gives every material agent its own instructions.** It reads the order and splits it into raw materials. For each material it writes a separate brief, different for every agent:
+   - **What to look for:** the type of supplier (e.g. "steel service centre with cold-rolled sheet, cut to size").
+   - **Specs:** the exact technical requirement the supplier must confirm: dimensions, grade, tolerances, strength, finish, certificates (e.g. "8 mm diameter, tensile strength 1000 kg, zinc plated").
+   - **Quantity and needed-by date.**
+2. **Material agents (Grok, one per material, in parallel) find suppliers and their phone numbers.** Each agent works only from its own brief. It first checks our purchase history for suppliers we already bought this material from, then uses Grok web search to find new ones. For every supplier it returns name, **phone number from the supplier's own website**, location and source URL. Up to `SUPPLIERS_PER_MATERIAL` (default 10) per material, known suppliers first.
+3. **Human approval gate. Nothing is called before a person approves.** The order stops at status `awaiting_approval`. The buyer sees, per material: the spec, the brief and the supplier list (phone, source link, previous orders). The buyer can edit the spec, remove or add suppliers and change the call order, then approves the order. The approval and who gave it go into the activity feed. Edits by the buyer override what Grok proposed.
+4. **Mazed calls the approved suppliers one by one.** After approval the backend hands Mazed the approved list per material and Mazed calls the suppliers in the approved order, one call at a time (`MAZED_MAX_CONCURRENT_CALLS=1`), up to `MAX_CALLS_PER_MATERIAL`. The call script is `mazed.CALL_SCRIPT`: requirement and spec → can you supply it? → price → delivery time → payment terms → minimum order → quote validity → read back. Answers come back as structured fields (`docs/DATA_CONTRACTS.md`, Call result).
+5. **Compare (Grok):** rank the quotes per material with team notes and our history; suppliers who cannot meet the spec go last and cannot be picked.
+6. **Pick (buyer):** one supplier per material.
+7. **Order and escrow (Avalanche):** one purchase order per material, payment released on delivery.
+
+Rules that follow from this flow:
+- **Never start a Mazed call for an order that is not approved.** The approval check belongs in the backend, not only in the dashboard.
+- **Specs travel unchanged** from the material (after any buyer edit) into every call job and the call script.
+- **Every agent and every human step writes an activity row** (`actor_type` agent or human).
+
 ## Repo map
 
 | Path | What | Workstream |
