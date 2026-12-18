@@ -1,13 +1,30 @@
-"""Mazed client: start a supplier call, receive the result by webhook.
+"""Mazed client: the AI voice agent that phones raw material suppliers.
 
-MOCK_MAZED=true does not call anyone. It builds a fake CallResult right away
-and hands it to the same handler the real webhook uses, so the rest of the
-flow cannot tell the difference.
+Call flow (what the AI says and asks, in order):
+  1. Introduce: buyer for a manufacturer, sourcing for a customer order.
+  2. Requirement: material, exact spec (e.g. "8 mm diameter, tensile strength
+     1000 kg"), quantity, needed-by date.
+  3. Feasibility: "Can you make or supply this to that spec?"
+     - No  -> ask for the closest spec they can do, thank them, end the call.
+     - Yes -> continue.
+  4. Price (unit and/or total, EUR)
+  5. Delivery time (days) and earliest delivery date
+  6. Payment terms (e.g. 50% advance, 50% 30 days after delivery)
+  7. Minimum order quantity
+  8. How long the quote is valid; anything else (certificates, shipping)
+  9. Read the answers back to confirm. Never commit to buying.
 
-Real mode: TODO(mazed-stream) fill in `start_call` from the Mazed API docs
-(endpoint, auth header, agent id, how to pass the script variables and the
-webhook URL). Keep the safety check: never dial a number that is not in
-ALLOWED_CALL_NUMBERS.
+The answers come back as a CallResult (see RESULT_FIELDS and
+docs/DATA_CONTRACTS.md). In Mazed, set these up as the agent's post-call
+data extraction fields with the same names.
+
+MOCK_MAZED=true does not call anyone: it builds a fake CallResult and hands
+it to the same handler the real webhook uses.
+
+Real mode: TODO(mazed-stream) the Mazed API docs are not public. Fill in
+`start_call` and `parse_webhook` from the docs the Mazed team gives you
+(endpoint, auth header, agent id, how variables are passed, webhook payload).
+Keep the safety check: never dial a number that is not in ALLOWED_CALL_NUMBERS.
 """
 
 from __future__ import annotations
@@ -19,29 +36,55 @@ import httpx
 
 from ..config import settings
 
-CALL_SCRIPT = """You are calling {supplier} on behalf of a manufacturing buyer.
-We are sourcing {qty} {unit} of {material}, needed by {needed_by}.
-Ask, one at a time, and confirm each answer:
-1. Unit price and total price in EUR
-2. Earliest delivery date
-3. Lead time in days
-4. Payment terms (advance, net 30, on delivery)
-5. Minimum order quantity
-Be polite and brief. Do not commit to buying. Thank them and end the call."""
+# System prompt / instructions for the Mazed agent. {placeholders} are the
+# per-call variables; pass them as Mazed dynamic variables if Mazed supports
+# them, otherwise send the filled-in text as the call prompt.
+CALL_SCRIPT = """You are a polite, efficient purchasing assistant calling {supplier}
+on behalf of a manufacturing company. Speak in {language}. Keep it short.
 
-# Shape we expect Mazed to post back (map their payload to this in the webhook):
-RESULT_FIELDS = ["unit_price_eur", "delivery_date", "lead_time_days",
-                 "payment_terms", "min_order_qty", "summary", "transcript"]
+The requirement:
+- Material: {material}
+- Specification: {spec}
+- Quantity: {qty} {unit}
+- Needed by: {needed_by}
+
+Steps:
+1. Say who you are and that you are sourcing material for a customer order.
+2. Describe the requirement above clearly, including the exact specification.
+3. Ask: "Can you supply this to that specification?"
+   If NO: ask what the closest specification is that they can supply, thank
+   them, and end the call.
+4. If YES, ask one question at a time and wait for the answer:
+   a. What is the price? Get unit price and total price in EUR.
+   b. What is your delivery time? Get number of days and earliest date.
+   c. What are your payment terms? (for example 50% advance, 50% after delivery)
+   d. Is there a minimum order quantity?
+   e. How long is this quote valid?
+   f. Anything else we should know (certificates, shipping included)?
+5. Read the key answers back to confirm them.
+6. Do not commit to buying. Say we will confirm by email. Thank them, end the call.
+If you reach voicemail, leave no message and end the call."""
+
+# Fields the call must produce. Use the same names for Mazed's post-call
+# extraction. Types: can_supply bool; prices number (EUR); lead_time_days int;
+# delivery_date ISO date; the rest short text.
+RESULT_FIELDS = ["can_supply", "unit_price_eur", "total_price_eur", "delivery_date",
+                 "lead_time_days", "payment_terms", "min_order_qty", "quote_valid_until",
+                 "alternative_spec", "notes", "summary", "transcript"]
 
 
 class CallNotAllowed(Exception):
     pass
 
 
+def call_variables(job: dict) -> dict:
+    return {"supplier": job["supplier"]["name"], "material": job["material_name"],
+            "spec": job.get("spec") or "standard", "qty": job["qty"], "unit": job["unit"],
+            "needed_by": job["needed_by"], "language": settings.call_language}
+
+
 def script_for(job: dict) -> str:
-    return CALL_SCRIPT.format(supplier=job["supplier"]["name"], qty=job["qty"],
-                              unit=job["unit"], material=job["material_name"],
-                              needed_by=job["needed_by"])
+    return CALL_SCRIPT.format(**call_variables(job))
 
 
 async def start_call(job: dict) -> dict | None:
@@ -54,7 +97,7 @@ async def start_call(job: dict) -> dict | None:
     if phone not in settings.allowed_call_numbers:
         raise CallNotAllowed(f"{phone} is not in ALLOWED_CALL_NUMBERS")
 
-    # TODO(mazed-stream): replace with the real Mazed request.
+    # TODO(mazed-stream): replace with the real Mazed request from their docs.
     async with httpx.AsyncClient(timeout=30) as c:
         r = await c.post(
             f"{settings.mazed_base_url}/calls",
@@ -62,6 +105,7 @@ async def start_call(job: dict) -> dict | None:
             json={
                 "agent_id": settings.mazed_agent_id,
                 "to": phone,
+                "variables": call_variables(job),
                 "prompt": script_for(job),
                 "metadata": {"call_id": job["id"]},
                 "webhook_url": f"{settings.public_api_url}/webhooks/mazed",
@@ -71,31 +115,61 @@ async def start_call(job: dict) -> dict | None:
     return None
 
 
+def _num(v):
+    if v in (None, ""):
+        return None
+    try:
+        return float(str(v).replace("€", "").replace("EUR", "").replace(",", "").strip())
+    except ValueError:
+        return None
+
+
 def parse_webhook(payload: dict) -> dict:
     """Map Mazed's webhook payload to our CallResult shape.
-    TODO(mazed-stream): adjust the keys once the real payload is known."""
+    TODO(mazed-stream): adjust the keys once the real payload is known
+    (extracted fields may sit under e.g. data.extracted / analysis)."""
     data = payload.get("data", payload)
-    return {
-        "call_id": data.get("metadata", {}).get("call_id") or data.get("call_id"),
+    fields = data.get("extracted") or data.get("analysis") or data.get("variables") or data
+    out = {
+        "call_id": (data.get("metadata") or {}).get("call_id") or data.get("call_id"),
         "status": data.get("status", "completed"),
-        **{k: data.get(k) for k in RESULT_FIELDS},
+        **{k: fields.get(k) for k in RESULT_FIELDS},
     }
+    out["transcript"] = out["transcript"] or data.get("transcript")
+    out["summary"] = out["summary"] or data.get("summary")
+    for k in ("unit_price_eur", "total_price_eur"):
+        out[k] = _num(out[k])
+    if isinstance(out["can_supply"], str):
+        out["can_supply"] = out["can_supply"].strip().lower() in {"yes", "true", "y", "1"}
+    return out
 
 
 def mock_result(job: dict) -> dict:
     rng = random.Random(job["id"])
-    if rng.random() < 0.1:
+    roll = rng.random()
+    if roll < 0.08:
         return {"call_id": job["id"], "status": "no_answer"}
-    lead = rng.choice([5, 7, 10, 14, 21])
+    if roll < 0.18:
+        return {"call_id": job["id"], "status": "completed", "can_supply": False,
+                "alternative_spec": "Closest we stock is one grade lower",
+                "summary": f"{job['supplier']['name']} cannot supply to this spec."}
+    lead = rng.choice([5, 7, 10, 14, 15, 21])
     base = {"kg": 2.8, "m": 6.5, "pcs": 0.12}.get(job["unit"], 3.0)
+    unit = round(base * rng.uniform(0.85, 1.25), 2)
     return {
         "call_id": job["id"],
         "status": "completed",
-        "unit_price_eur": round(base * rng.uniform(0.85, 1.25), 2),
+        "can_supply": True,
+        "unit_price_eur": unit,
+        "total_price_eur": round(unit * float(job["qty"]), 2),
         "delivery_date": (date.today() + timedelta(days=lead)).isoformat(),
         "lead_time_days": lead,
-        "payment_terms": rng.choice(["Net 30", "50% advance", "On delivery", "Net 14"]),
+        "payment_terms": rng.choice(["Net 30", "50% advance, 50% 30 days after delivery",
+                                     "On delivery", "Net 14"]),
         "min_order_qty": rng.choice(["None", "100 units", "500 kg"]),
-        "summary": f"Mock call with {job['supplier']['name']}: quoted and confirmed.",
+        "quote_valid_until": (date.today() + timedelta(days=30)).isoformat(),
+        "notes": rng.choice(["3.1 material certificate included", "Shipping included",
+                             "Shipping extra", None]),
+        "summary": f"{job['supplier']['name']} can supply to spec; quote confirmed on the call.",
         "transcript": None,
     }

@@ -71,7 +71,7 @@ def test_notes_and_activity_feed():
     client.post("/notes", json={"author": "buyer-a", "body": "Always 5 days late",
                                 "supplier": "Donau Metall GmbH"})
     new_order("BMW", "buyer-a")
-    feed = client.get("/activity").json()
+    feed = client.get("/activity?limit=1000").json()
     kinds = {a["actor_type"] for a in feed}
     assert kinds == {"human", "agent"}
     board = client.get("/team/board").json()
@@ -110,7 +110,7 @@ def test_material_agents_use_supplier_history():
     assert calls[0]["supplier"]["previous_orders"] == 1
     assert all(c["supplier"]["previous_orders"] == 0 for c in calls[1:]), "rest are new suppliers"
 
-    feed = [a["action"] for a in client.get("/activity").json()]
+    feed = [a["action"] for a in client.get("/activity?limit=1000").json()]
     assert any(a.startswith("History: ordered steel sheet 2mm before") for a in feed)
 
 
@@ -121,3 +121,41 @@ def test_grok_responses_parsing():
                             {"type": "output_text", "text": "Here you go:\n```json\n{\"suppliers\": []}\n```"}]}]}
     assert _parse_json(_extract_text(reply)) == {"suppliers": []}
     assert _parse_json(_extract_text({"output_text": '{"a": 1}'})) == {"a": 1}
+
+
+def test_calls_carry_spec_and_respect_call_limit(monkeypatch):
+    from app.config import settings
+    store.reset()
+    monkeypatch.setattr(settings, "max_calls_per_material", 4)
+    order = new_order("BMW", "buyer-a")
+    assert all(m["spec"] for m in order["materials"])
+    for m in order["materials"]:
+        calls = [c for c in order["calls"] if c["material_id"] == m["id"]]
+        assert len(calls) == 4
+        assert all(c["spec"] == m["spec"] for c in calls)
+    feed = [a["action"] for a in client.get("/activity?limit=1000").json()]
+    assert any(a.startswith("Listed 10 suppliers, calling the first 4") for a in feed)
+
+
+def test_cannot_supply_quotes_are_never_recommended_or_orderable():
+    store.reset()
+    order = new_order("BMW", "buyer-a")
+    comp = client.get(f"/orders/{order['id']}/comparison").json()
+    refused = [(m, q) for m in comp["materials"] for q in m["quotes"] if not q["can_supply"]]
+    assert refused, "mock should produce at least one 'cannot supply' answer across 30 calls"
+    for m, q in refused:
+        assert m["recommended_quote_id"] != q["id"]
+    m, q = refused[0]
+    r = client.post(f"/orders/{order['id']}/selections",
+                    json={"selections": [{"material_id": m["material_id"], "quote_id": q["id"]}]})
+    assert r.status_code == 400
+
+
+def test_mazed_webhook_parsing_total_price_only():
+    from app.integrations.mazed import parse_webhook
+    res = parse_webhook({"data": {"metadata": {"call_id": "call-1"}, "status": "completed",
+                                  "extracted": {"can_supply": "yes", "total_price_eur": "1,500 EUR",
+                                                "lead_time_days": 15,
+                                                "payment_terms": "50% advance, 50% 30 days after delivery"}}})
+    assert res["call_id"] == "call-1" and res["can_supply"] is True
+    assert res["total_price_eur"] == 1500.0 and res["unit_price_eur"] is None

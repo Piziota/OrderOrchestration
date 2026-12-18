@@ -12,6 +12,7 @@ export interface Material {
   qty: number;
   unit: string;
   needed_by: string;
+  spec: string | null;
   search_brief: string | null;
   recommended_quote_id: string | null;
 }
@@ -21,11 +22,16 @@ export interface Quote {
   material_id: string;
   supplier: string;
   phone: string;
+  can_supply: boolean;
   unit_price_eur: number | null;
+  total_price_eur: number | null;
   delivery_date: string | null;
   lead_time_days: number | null;
   payment_terms: string | null;
   min_order_qty: string | null;
+  quote_valid_until: string | null;
+  alternative_spec: string | null;
+  notes: string | null;
   summary: string | null;
   quoted_at: string;
   reused: boolean;

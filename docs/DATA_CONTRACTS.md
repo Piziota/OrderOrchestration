@@ -15,6 +15,7 @@ The JSON shapes that move between agents, the database and the dashboard. Source
 ```json
 {"id": "mat-…", "order_id": "ord-…", "name": "Steel sheet 2 mm", "canonical_name": "steel sheet 2mm",
  "qty": 3500, "unit": "kg", "needed_by": "2027-02-15",
+ "spec": "Cold-rolled DC01, 2 mm thick, tolerance +/-0.1 mm",
  "search_brief": "Steel service centre with cold-rolled DC01 sheet 2 mm, cut to size",
  "ranking": [{"quote_id": "q-…", "rank": 1, "reason": "Cheapest, 7 days lead time"}],
  "recommended_quote_id": "q-…"}
@@ -35,7 +36,7 @@ The JSON shapes that move between agents, the database and the dashboard. Source
 
 ```json
 {"id": "call-…", "order_id": "ord-…", "material_id": "mat-…", "supplier": {…Supplier},
- "material_name": "Steel sheet 2 mm", "qty": 3500, "unit": "kg", "needed_by": "2027-02-15",
+ "material_name": "Steel sheet 2 mm", "spec": "Cold-rolled DC01, 2 mm thick", "qty": 3500, "unit": "kg", "needed_by": "2027-02-15",
  "status": "pending"}
 ```
 
@@ -44,10 +45,16 @@ The JSON shapes that move between agents, the database and the dashboard. Source
 ## Call result (Mazed webhook, after `mazed.parse_webhook`)
 
 ```json
-{"call_id": "call-…", "status": "completed", "unit_price_eur": 2.95,
- "delivery_date": "2027-01-10", "lead_time_days": 10, "payment_terms": "Net 30",
- "min_order_qty": "500 kg", "summary": "Can deliver in 10 days, net 30.", "transcript": "…"}
+{"call_id": "call-…", "status": "completed", "can_supply": true,
+ "unit_price_eur": 2.95, "total_price_eur": 10325.0,
+ "delivery_date": "2027-01-10", "lead_time_days": 15,
+ "payment_terms": "50% advance, 50% 30 days after delivery",
+ "min_order_qty": "500 kg", "quote_valid_until": "2027-01-17",
+ "alternative_spec": null, "notes": "3.1 certificate included",
+ "summary": "Can supply to spec, 15 days, 50/50.", "transcript": "…"}
 ```
+
+These are the fields to configure as post-call data extraction in Mazed, with these exact names. Either price is enough; the backend computes the other from the quantity. `can_supply: false` means the supplier cannot meet the spec (then `alternative_spec` says what they offered); such quotes are never recommended or orderable.
 
 ## Quote (`quotes` table)
 

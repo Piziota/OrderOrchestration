@@ -37,11 +37,12 @@ Order statuses: `new → planning → calling → comparing → awaiting_pick �
 3. **Overlap check.** Open orders are grouped by canonical material; 2+ orders = overlap alert.
 4. **Find suppliers.** One material agent per material, in parallel. It first checks `purchase_orders` for suppliers we already bought this material from (supplier history) and puts them first, then uses Grok web search (Responses API, `web_search` tool) to find new suppliers, skipping the known ones.
 5. **Reuse or call.** A quote younger than `QUOTE_REUSE_DAYS` for the same material and supplier is reused. Otherwise a `call_job` is created (`calling`). All jobs are created before any call starts.
-6. **Call results.** Mazed posts to `POST /webhooks/mazed` (mock mode calls the same handler directly). The quote is saved. When no job is `pending`, compare runs.
-7. **Compare.** Grok ranks quotes per material using team notes and our order history with each supplier; a recommended quote per material (`awaiting_pick`).
-8. **Pick.** Buyer chooses one quote per material: `POST /orders/{id}/selections`.
-9. **Order and escrow.** Order agent writes one purchase order per material to `OrderEscrow` and locks the payment (`ordered`).
-10. **Track and pay.** `POST /orders/{id}/status` with `shipped`, then `delivered`; delivery releases escrow (`paid`).
+6. **Calls.** Mazed calls each listed supplier (up to `MAX_CALLS_PER_MATERIAL`, at most `MAZED_MAX_CONCURRENT_CALLS` at once). Script in `mazed.CALL_SCRIPT`: state the requirement and exact spec → can you supply it? (no: ask closest spec, end) → price → delivery time → payment terms → minimum order → quote validity → anything else → read back, no commitment.
+7. **Call results.** Mazed posts to `POST /webhooks/mazed` (mock mode calls the same handler directly). The quote is saved. When no job is `pending`, compare runs.
+8. **Compare.** Grok ranks quotes per material using team notes and our order history with each supplier; a recommended quote per material (`awaiting_pick`).
+9. **Pick.** Buyer chooses one quote per material: `POST /orders/{id}/selections`.
+10. **Order and escrow.** Order agent writes one purchase order per material to `OrderEscrow` and locks the payment (`ordered`).
+11. **Track and pay.** `POST /orders/{id}/status` with `shipped`, then `delivered`; delivery releases escrow (`paid`).
 
 ## Agents
 

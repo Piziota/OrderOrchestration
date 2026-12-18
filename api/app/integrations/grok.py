@@ -33,8 +33,11 @@ Turn the customer order into the raw materials needed to make it, and brief
 one sourcing agent per material on what supplier to look for.
 Return ONLY JSON:
 {"materials": [{"name": str, "canonical_name": str, "qty": number, "unit": str,
-  "search_brief": str}]}
+  "spec": str, "search_brief": str}]}
 canonical_name: lowercase, generic, no brand, e.g. "steel sheet 2mm".
+spec: the exact technical requirement a supplier must confirm on the phone:
+dimensions, grade, tolerances, strength, finish, e.g. "8 mm diameter, tensile
+strength 1000 kg, zinc plated".
 search_brief: one sentence for the sourcing agent: supplier type, spec or
 grade, certifications if relevant, e.g. "Steel service centre stocking
 cold-rolled DC01 sheet 2 mm, cut to size".
@@ -47,8 +50,8 @@ Return ONLY JSON: {"suppliers": [{"name": str, "phone": str, "location": str,
 "source_url": str}]} with up to {n} suppliers. Use the phone number shown on
 the supplier's own website. Prefer suppliers within 100 km."""
 
-RANK_PROMPT = """You compare supplier quotes for one material. Rank them, best
-first, using: total price, delivery date versus the needed-by date, payment
+RANK_PROMPT = """You compare supplier quotes for one material. Quotes with
+can_supply false go last. Rank the rest, best first, using: total price, delivery date versus the needed-by date, payment
 terms, the team's notes, and our order history with each supplier (repeat
 suppliers we already trust get a small bonus; notes about problems count
 against). Quotes with no price go last.
@@ -148,21 +151,26 @@ async def rank_quotes(material: dict, quotes: list[dict], notes: list[dict],
 
 _MOCK_BOM = [
     ("Steel sheet 2 mm", "steel sheet 2mm", 7.0, "kg",
+     "Cold-rolled DC01, 2 mm thick, tolerance +/-0.1 mm, cut to 1000x2000 mm",
      "Steel service centre with cold-rolled sheet 2 mm, cut to size"),
     ("Aluminium profile 40x40", "aluminium profile 40x40", 1.2, "m",
+     "40x40 mm slot-8 system profile, 6063-T5, anodised, 6 m lengths",
      "Aluminium extrusion stockist with 40x40 system profiles"),
     ("M8 bolts, zinc plated", "m8 bolt zinc", 8.0, "pcs",
+     "M8 x 30 hex bolt, 8 mm diameter, property class 10.9 (tensile ~1000 MPa), zinc plated",
      "Fastener wholesaler with DIN 933 M8 zinc-plated bolts in bulk"),
 ]
 
 _MOCK_NAMES = ["Donau Metall GmbH", "Wiener Stahlhandel", "Alpen Industriebedarf",
-               "Graz Metal Supply", "Linz Werkstoffe", "Tirol Technik KG"]
+               "Graz Metal Supply", "Linz Werkstoffe", "Tirol Technik KG",
+               "Salzburg Stahl", "Krems Industrietechnik", "St. Poelten Metallbau",
+               "Wels Werkstoffhandel", "Villach Profile", "Klagenfurt Schrauben"]
 
 
 def _mock_plan(order: dict) -> list[dict]:
     q = float(order["quantity"])
     return [{"name": n, "canonical_name": c, "qty": round(per * q, 1), "unit": u,
-             "search_brief": b} for n, c, per, u, b in _MOCK_BOM]
+             "spec": sp, "search_brief": b} for n, c, per, u, sp, b in _MOCK_BOM]
 
 
 def _mock_suppliers(material: dict, n: int, skip: set[str]) -> list[dict]:
@@ -177,7 +185,7 @@ def _mock_rank(material: dict, quotes: list[dict], notes: list[dict],
     flagged = {n.get("supplier") for n in notes}
 
     def score(q: dict) -> float:
-        if q.get("unit_price_eur") is None:
+        if q.get("can_supply") is False or q.get("unit_price_eur") is None:
             return 1e9
         s = q["unit_price_eur"] * float(material["qty"]) + 5 * (q.get("lead_time_days") or 30)
         if q["supplier"] in flagged:
@@ -187,6 +195,8 @@ def _mock_rank(material: dict, quotes: list[dict], notes: list[dict],
         return s
 
     def reason(q: dict) -> str:
+        if q.get("can_supply") is False:
+            return "Cannot supply to spec" + (f" (offers: {q['alternative_spec']})" if q.get("alternative_spec") else "")
         if q.get("unit_price_eur") is None:
             return "No price given"
         r = f"EUR {q['unit_price_eur']}/{material['unit']}, {q.get('lead_time_days')} days lead time"

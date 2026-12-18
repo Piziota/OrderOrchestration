@@ -36,7 +36,7 @@ Phases and gates: `docs/SYSTEM_DESIGN.md`, "Build plan". Do not start phase 3 ta
 
 | ID | Task | Acceptance criteria | Owner | Status | Depends on |
 | --- | --- | --- | --- | --- | --- |
-| MAZED-1 | Set up the Mazed calling agent | Agent created in Mazed with the script in `mazed.py`; test call to a team phone asks all 5 questions | | todo | |
+| MAZED-1 | Set up the Mazed calling agent | Script and answer fields done in code (`mazed.CALL_SCRIPT`, `RESULT_FIELDS`, Claude). Left: create the agent in Mazed with that script, add the extraction fields with the same names, test call to a team phone | | doing | Mazed API docs |
 | MAZED-2 | Implement `start_call` | With `MOCK_MAZED=false`, a call job dials an allowed number and passes `call_id` as metadata | | todo | MAZED-1 |
 | MAZED-3 | Implement `parse_webhook` | A real Mazed webhook payload becomes a `CallResult`; quote appears in the comparison | | todo | MAZED-2, OPS-2 |
 | MAZED-4 | Timeouts | Calls still `pending` after 3 minutes become `no_answer`, and the order moves on to compare | | todo | MAZED-2 |

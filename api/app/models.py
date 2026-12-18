@@ -77,6 +77,7 @@ class Material(BaseModel):
     qty: float
     unit: str
     needed_by: date
+    spec: Optional[str] = Field(default=None, description="Exact requirement the supplier must confirm, e.g. '8 mm diameter, tensile strength 1000 kg'")
     search_brief: Optional[str] = Field(default=None, description="Master agent's brief: what supplier to look for")
 
 
@@ -96,6 +97,7 @@ class CallJob(BaseModel):
     material_id: str
     supplier: Supplier
     material_name: str
+    spec: Optional[str] = None
     qty: float
     unit: str
     needed_by: date
@@ -106,11 +108,16 @@ class CallResult(BaseModel):
     """Posted back by Mazed to POST /webhooks/mazed."""
     call_id: str
     status: CallStatus
+    can_supply: Optional[bool] = None
     unit_price_eur: Optional[float] = None
+    total_price_eur: Optional[float] = None
     delivery_date: Optional[date] = None
     lead_time_days: Optional[int] = None
     payment_terms: Optional[str] = None
     min_order_qty: Optional[str] = None
+    quote_valid_until: Optional[date] = None
+    alternative_spec: Optional[str] = None
+    notes: Optional[str] = None
     summary: Optional[str] = None
     transcript: Optional[str] = None
 
@@ -122,11 +129,16 @@ class Quote(BaseModel):
     material_canonical: str
     supplier: str
     phone: str
+    can_supply: bool = True
     unit_price_eur: Optional[float]
+    total_price_eur: Optional[float] = None
     delivery_date: Optional[date]
     lead_time_days: Optional[int]
     payment_terms: Optional[str]
     min_order_qty: Optional[str]
+    quote_valid_until: Optional[date] = None
+    alternative_spec: Optional[str] = None
+    notes: Optional[str] = None
     summary: Optional[str]
     quoted_at: datetime
     reused: bool = False
