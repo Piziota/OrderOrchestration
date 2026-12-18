@@ -226,3 +226,103 @@ begin
     end loop;
   end if;
 end $$;
+
+-- ---------------------------------------------------------------------------
+-- Mazed voice agent ("Sophie"). The Mazed canvas (mazed/mazed-calls.json)
+-- calls these two functions with the publishable key. See docs/MAZED.md.
+-- ---------------------------------------------------------------------------
+create table if not exists mazed_calls (
+  id bigserial primary key,
+  session_id text,
+  phone text,
+  duration text,
+  transcript text,
+  summary text,
+  call_id text,
+  received_at timestamptz not null default now()
+);
+alter table mazed_calls enable row level security;
+revoke all on mazed_calls from anon, authenticated;
+
+-- Start of call: everything Sophie needs to know, looked up by the dialled number.
+CREATE OR REPLACE FUNCTION public.get_supplier_call(p_phone text)
+ RETURNS jsonb
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  with job as (
+    select c.*, m.canonical_name, m.search_brief, o.customer, o.location
+    from call_jobs c
+    join materials m on m.id = c.material_id
+    join orders o on o.id = c.order_id
+    where regexp_replace(c.supplier->>'phone', '[^0-9]', '', 'g')
+        = regexp_replace(coalesce(p_phone, ''), '[^0-9]', '', 'g')
+      and regexp_replace(coalesce(p_phone, ''), '[^0-9]', '', 'g') <> ''
+    order by (c.status in ('pending','queued')) desc, c.created_at desc
+    limit 1
+  ),
+  known as (
+    select q.* from quotes q, job
+    where q.supplier = job.supplier->>'name' and q.material_canonical = job.canonical_name
+      and coalesce(q.can_supply, true)
+    order by q.quoted_at desc limit 1
+  ),
+  checklist(key, ask_about, have) as (
+    select * from (values
+      ('price',            'unit and total price in EUR',                 (select unit_price_eur is not null or total_price_eur is not null from known)),
+      ('delivery_time',    'delivery time in days to our address',        (select lead_time_days is not null from known)),
+      ('payment_terms',    'payment terms',                               (select payment_terms is not null from known)),
+      ('min_order_qty',    'minimum order quantity',                      (select min_order_qty is not null from known)),
+      ('quote_valid_until','how long the offer is valid',                 (select quote_valid_until is not null from known)),
+      ('delivery_method',  'how they deliver and who pays shipping',      false),
+      ('certificates',     'certificates or quality documents',           false)
+    ) v
+  )
+  select case when not exists (select 1 from job)
+    then jsonb_build_object('found', false, 'error', 'No open call job for this number')
+    else (select jsonb_build_object(
+      'found', true,
+      'call_id', job.id,
+      'our_company', 'Order Orchestration (Grok Build Hackathon Vienna)',
+      'supplier_company', job.supplier->>'name',
+      'contact_person', null,
+      'product', job.material_name,
+      'product_category', job.canonical_name,
+      'specs', jsonb_build_object('specification', coalesce(job.spec, 'standard')),
+      'quantity', job.qty,
+      'unit', job.unit,
+      'needed_by', job.needed_by,
+      'target_price', null,
+      'delivery_address', coalesce(job.location, 'Vienna, Austria'),
+      'notes', concat('For a customer order (', job.customer, '). ', coalesce(job.search_brief, '')),
+      'already_known', coalesce((select jsonb_strip_nulls(jsonb_build_object(
+          'unit_price_eur', unit_price_eur, 'total_price_eur', total_price_eur,
+          'lead_time_days', lead_time_days, 'payment_terms', payment_terms,
+          'min_order_qty', min_order_qty, 'quote_valid_until', quote_valid_until)) from known), '{}'::jsonb),
+      'to_ask', coalesce((select jsonb_agg(jsonb_build_object('key', key, 'ask_about', ask_about))
+                          from checklist where not coalesce(have, false)), '[]'::jsonb)
+    ) from job) end
+$function$;
+
+-- End of call: store transcript and summary, linked to the call job by phone.
+CREATE OR REPLACE FUNCTION public.finish_supplier_call(p_session_id text, p_phone text, p_duration text, p_transcript text, p_summary text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare new_id bigint; job_id text;
+begin
+  select (get_supplier_call(p_phone))->>'call_id' into job_id;
+  insert into mazed_calls (session_id, phone, duration, transcript, summary, call_id)
+  values (left(p_session_id,200), left(p_phone,40), left(p_duration,40),
+          left(p_transcript,50000), left(p_summary,5000), job_id)
+  returning id into new_id;
+  return jsonb_build_object('ok', true, 'id', new_id, 'call_id', job_id);
+end $function$;
+
+revoke all on function public.get_supplier_call(text) from public;
+revoke all on function public.finish_supplier_call(text, text, text, text, text) from public;
+grant execute on function public.get_supplier_call(text) to anon, service_role;
+grant execute on function public.finish_supplier_call(text, text, text, text, text) to anon, service_role;
