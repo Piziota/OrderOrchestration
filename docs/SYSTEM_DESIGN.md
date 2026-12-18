@@ -32,7 +32,7 @@ Rule: only the backend talks to Grok, Mazed and Avalanche. Keys stay on the serv
 
 Order statuses: `new → planning → sourcing → awaiting_approval → calling → comparing → awaiting_pick → ordered → shipped → delivered → paid`.
 
-`POST /orders` runs steps 1–4 and stops at `awaiting_approval`. `POST /orders/{id}/approve` runs steps 5b onward. See `AGENTS.md`, "How the product's agents work together".
+`POST /orders` runs the master agent (step 2) and stops at `sourcing`. The dashboard then calls `POST /orders/{id}/materials/{mid}/source` once per material, in parallel, so every web search gets the host's full 300 s; when all are done or failed the order moves to `awaiting_approval`. A failed search does not fail the order. `POST /orders/{id}/approve` runs steps 5b onward. See `AGENTS.md`, "How the product's agents work together".
 
 1. **Order in.** `POST /orders` saves the order (`new`) and runs the pipeline.
 2. **Plan.** Master agent: Grok turns the order into materials with canonical names and a `search_brief` per material that tells its material agent what supplier to look for (`planning`).
@@ -63,7 +63,9 @@ Order statuses: `new → planning → sourcing → awaiting_approval → calling
 | Endpoint | Called by | Does |
 | --- | --- | --- |
 | `GET /health` | anyone | Mock switches and store type |
-| `POST /orders` | web | Create order; plan and find suppliers; stops at `awaiting_approval` |
+| `POST /orders` | web | Create order; master agent plans materials; stops at `sourcing` |
+| `POST /orders/{id}/materials/{mid}/source` | web (once per material, in parallel) | One material agent: history + Grok web search; idempotent |
+| `POST /orders/{id}/source` | tests, scripts | All material agents in one request |
 | `GET /orders` · `GET /orders/{id}` | web | Orders; one order with materials, calls, purchase orders |
 | `GET /orders/{id}/plan` | web | Spec, brief and supplier list per material (what the buyer approves) |
 | `PUT /orders/{id}/plan?buyer=` | web | Buyer edits: spec, supplier list and call order (only while `awaiting_approval`) |

@@ -54,7 +54,7 @@ export default function OrdersPage() {
           {BUYERS.map((b) => <option key={b}>{b}</option>)}
         </select>
         <div style={{ marginTop: 16 }}>
-          <button disabled={busy}>{busy ? "Agents planning and finding suppliers…" : "Plan and find suppliers"}</button>
+          <button disabled={busy}>{busy ? "Master agent is planning (up to ~1 min)…" : "Plan and find suppliers"}</button>
         </div>
         {error && <p className="error">{error}</p>}
       </form>

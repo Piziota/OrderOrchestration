@@ -2,7 +2,7 @@
 // Order page: live status, supplier comparison, pick one quote per material,
 // then demo buttons for shipped / delivered (releases escrow).
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import type { MaterialComparison, Order } from "@/lib/types";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -29,9 +29,22 @@ export default function OrderPage() {
 
   useEffect(() => {
     load();
-    const t = setInterval(load, 4000); // poll while calls are running
+    const t = setInterval(load, 4000); // poll while agents and calls are running
     return () => clearInterval(t);
   }, [load]);
+
+  // Start one material agent per material, in parallel, each its own request
+  // (each gets the host's full time limit). The backend skips finished ones.
+  const started = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (order?.status !== "sourcing") return;
+    for (const m of order.materials ?? []) {
+      if (m.sourcing_status === "pending" && !started.current.has(m.id)) {
+        started.current.add(m.id);
+        api.sourceMaterial(order.id, m.id).then(load).catch((e) => setError(String(e)));
+      }
+    }
+  }, [order, load]);
 
   async function placeOrder() {
     const selections = comp.map((m) => ({ material_id: m.material_id, quote_id: picks[m.material_id] }));
@@ -66,11 +79,27 @@ export default function OrderPage() {
       {order.status === "awaiting_approval" && (
         <ApprovalPanel orderId={order.id} buyer={order.buyer_id} onApproved={load} />
       )}
-      {(order.status === "planning" || order.status === "sourcing") && (
-        <p className="muted">Agents are planning materials and finding suppliers…</p>
+      {order.status === "planning" && (
+        <p className="muted">Master agent is splitting the order into materials and specs…</p>
+      )}
+      {order.status === "sourcing" && (
+        <div className="card" style={{ marginTop: 16 }}>
+          <strong>Material agents are searching for suppliers</strong>
+          <p className="muted">Each search can take 1 to 4 minutes. You approve the lists before anyone is called.</p>
+          <table><tbody>
+            {(order.materials ?? []).map((m) => (
+              <tr key={m.id}>
+                <td>{m.name}<div className="muted">{m.spec}</div></td>
+                <td><span className={`badge ${m.sourcing_status === "done" ? "good" : m.sourcing_status === "failed" ? "warn" : ""}`}>
+                  {m.sourcing_status === "done" ? "suppliers found" : m.sourcing_status === "failed" ? "search failed, add by hand"
+                    : "searching…"}</span></td>
+              </tr>
+            ))}
+          </tbody></table>
+        </div>
       )}
 
-      {order.status !== "awaiting_approval" && comp.map((m) => (
+      {!["planning", "sourcing", "awaiting_approval", "failed"].includes(order.status) && comp.map((m) => (
         <div className="card" key={m.material_id} style={{ marginTop: 16 }}>
           <h2 style={{ marginTop: 0 }}>{m.material_name} <span className="muted">{m.qty} {m.unit}</span></h2>
           {specOf(m.material_id) && <p className="muted" style={{ marginTop: -6 }}>Spec: {specOf(m.material_id)}</p>}
