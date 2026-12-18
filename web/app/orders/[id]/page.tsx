@@ -49,6 +49,7 @@ export default function OrderPage() {
 
   if (!order) return <p className="muted">{error || "Loading…"}</p>;
   const rankOf = (m: MaterialComparison, qid: string) => m.ranking.find((r) => r.quote_id === qid);
+  const specOf = (materialId: string) => order.materials?.find((x) => x.id === materialId)?.spec;
 
   return (
     <div>
@@ -64,23 +65,28 @@ export default function OrderPage() {
       {comp.map((m) => (
         <div className="card" key={m.material_id} style={{ marginTop: 16 }}>
           <h2 style={{ marginTop: 0 }}>{m.material_name} <span className="muted">{m.qty} {m.unit}</span></h2>
+          {specOf(m.material_id) && <p className="muted" style={{ marginTop: -6 }}>Spec: {specOf(m.material_id)}</p>}
           {m.quotes.length === 0 ? <p className="muted">Waiting for supplier calls…</p> : (
             <table>
               <thead><tr><th></th><th>Supplier</th><th>EUR / {m.unit}</th><th>Total EUR</th>
-                <th>Delivery</th><th>Payment</th><th>Why</th></tr></thead>
+                <th>Delivery</th><th>Payment</th><th>Min. order</th><th>Why</th></tr></thead>
               <tbody>
                 {[...m.quotes].sort((a, b) => (rankOf(m, a.id)?.rank ?? 99) - (rankOf(m, b.id)?.rank ?? 99)).map((q) => (
                   <tr key={q.id}>
                     <td><input type="radio" name={m.material_id} style={{ width: "auto" }}
-                      disabled={order.status !== "awaiting_pick"}
+                      disabled={order.status !== "awaiting_pick" || !q.can_supply || q.unit_price_eur == null}
                       checked={picks[m.material_id] === q.id}
                       onChange={() => setPicks({ ...picks, [m.material_id]: q.id })} /></td>
                     <td>{q.supplier} {q.id === m.recommended_quote_id && <span className="badge good">recommended</span>}
-                      {q.reused && <span className="badge">reused quote</span>}</td>
+                      {q.reused && <span className="badge">reused quote</span>}
+                      {!q.can_supply && <span className="badge warn">cannot supply</span>}
+                      {q.notes && <div className="muted">{q.notes}</div>}</td>
                     <td>{q.unit_price_eur ?? "–"}</td>
-                    <td>{q.unit_price_eur ? (q.unit_price_eur * m.qty).toFixed(0) : "–"}</td>
+                    <td>{q.total_price_eur != null ? q.total_price_eur.toFixed(0)
+                      : q.unit_price_eur != null ? (q.unit_price_eur * m.qty).toFixed(0) : "–"}</td>
                     <td>{q.delivery_date ?? "–"}<div className="muted">{q.lead_time_days ? `${q.lead_time_days} days` : ""}</div></td>
                     <td>{q.payment_terms ?? "–"}</td>
+                    <td>{q.min_order_qty ?? "–"}</td>
                     <td className="muted">{rankOf(m, q.id)?.reason}</td>
                   </tr>
                 ))}

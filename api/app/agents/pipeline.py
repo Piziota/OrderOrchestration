@@ -40,9 +40,11 @@ async def run_order(order_id: str) -> None:
         row = {"id": new_id("mat"), "order_id": order_id, "name": m["name"],
                "canonical_name": m["canonical_name"].strip().lower(),
                "qty": float(m["qty"]), "unit": m["unit"], "needed_by": order["due_date"],
+               "spec": m.get("spec"), "search_brief": m.get("search_brief"),
                "ranking": None, "recommended_quote_id": None}
         materials.append(await store.insert("materials", row))
-    await log("Master agent", "agent", f"Planned {len(materials)} materials", order_id)
+    await log("Master agent", "agent",
+              f"Planned {len(materials)} materials, one sourcing agent each", order_id)
 
     await refresh_overlaps()
 
@@ -54,18 +56,37 @@ async def run_order(order_id: str) -> None:
     if not jobs:
         await compare(order_id)
         return
-    await asyncio.gather(*(dispatch_call(j) for j in jobs))
+    slots = asyncio.Semaphore(settings.mazed_max_concurrent_calls)
+    await asyncio.gather(*(dispatch_call(j, slots) for j in jobs))
 
 
 # ------------------------------------------------------------ 2. material agents
 
 async def prepare_material(order: dict, material: dict) -> list[dict]:
+    """One material agent. Known suppliers from our order history come first,
+    then Grok searches the web for new ones to fill the list."""
     agent = f"Material agent ({material['name']})"
-    suppliers = await grok.find_suppliers(material, order["location"])
-    await log(agent, "agent", f"Found {len(suppliers)} suppliers", order["id"])
+    n = settings.suppliers_per_material
+
+    history = await supplier_history(material["canonical_name"])
+    known = [{"name": h["supplier"], "phone": h["phone"], "location": "",
+              "source_url": None, "previous_orders": h["orders"]}
+             for h in sorted(history.values(), key=lambda h: -h["orders"])][:n]
+    if known:
+        await log(agent, "agent",
+                  f"History: ordered {material['canonical_name']} before from "
+                  + ", ".join(f"{k['name']} ({k['previous_orders']}x)" for k in known), order["id"])
+
+    new = await grok.find_suppliers(material, order["location"], known, max(1, n - len(known)))
+    await log(agent, "agent", f"Found {len(new)} new suppliers", order["id"])
+    suppliers = known + [{**s, "previous_orders": 0} for s in new]
+    to_call = suppliers[:settings.max_calls_per_material]
+    if len(to_call) < len(suppliers):
+        await log(agent, "agent", f"Listed {len(suppliers)} suppliers, calling the first {len(to_call)}",
+                  order["id"])
 
     jobs = []
-    for i, s in enumerate(suppliers):
+    for i, s in enumerate(to_call):
         # Safety: in real-call mode a teammate's phone stands in for each supplier.
         if not settings.mock_mazed and settings.allowed_call_numbers:
             s = {**s, "phone": settings.allowed_call_numbers[i % len(settings.allowed_call_numbers)]}
@@ -78,26 +99,44 @@ async def prepare_material(order: dict, material: dict) -> list[dict]:
             continue
 
         job = {"id": new_id("call"), "order_id": order["id"], "material_id": material["id"],
-               "supplier": s, "material_name": material["name"], "qty": material["qty"],
+               "supplier": s, "material_name": material["name"], "spec": material.get("spec"),
+               "qty": material["qty"],
                "unit": material["unit"], "needed_by": material["needed_by"],
                "status": "pending", "created_at": now_iso()}
         jobs.append(await store.insert("call_jobs", job))
     return jobs
 
 
+async def supplier_history(canonical: str) -> dict[str, dict]:
+    """Our past purchase orders for this material, grouped by supplier:
+    {supplier: {supplier, phone, orders, last_unit_price_eur, last_order_id}}."""
+    out: dict[str, dict] = {}
+    for po in await store.list("purchase_orders", material_canonical=canonical):
+        q = await store.get("quotes", po["quote_id"]) or {}
+        h = out.setdefault(po["supplier"], {"supplier": po["supplier"], "phone": q.get("phone", ""),
+                                            "orders": 0, "last_unit_price_eur": None,
+                                            "last_order_id": None})
+        h["orders"] += 1
+        h["last_unit_price_eur"] = q.get("unit_price_eur")
+        h["last_order_id"] = po["order_id"]
+    return out
+
+
 async def find_fresh_quote(canonical: str, supplier: str) -> dict | None:
     cutoff = datetime.now(timezone.utc) - timedelta(days=settings.quote_reuse_days)
     for q in await store.list("quotes", material_canonical=canonical, supplier=supplier):
-        if q.get("unit_price_eur") is not None and datetime.fromisoformat(q["quoted_at"]) >= cutoff:
+        if (q.get("can_supply") is not False and q.get("unit_price_eur") is not None
+                and datetime.fromisoformat(q["quoted_at"]) >= cutoff):
             return q
     return None
 
 
-async def dispatch_call(job: dict) -> None:
+async def dispatch_call(job: dict, slots: asyncio.Semaphore) -> None:
     await log("Mazed", "agent", f"Calling {job['supplier']['name']} about {job['material_name']}",
               job["order_id"])
     try:
-        result = await mazed.start_call(job)
+        async with slots:  # limit simultaneous calls to Mazed
+            result = await mazed.start_call(job)
     except Exception as e:  # noqa: BLE001 - any failure marks the call failed
         result = {"call_id": job["id"], "status": "failed", "summary": str(e)}
     if result is not None:  # mock mode or immediate failure
@@ -115,17 +154,31 @@ async def handle_call_result(result: dict) -> None:
 
     if result["status"] == "completed":
         material = await store.get("materials", job["material_id"])
+        unit = result.get("unit_price_eur")
+        total = result.get("total_price_eur")
+        if unit is None and total is not None and material["qty"]:
+            unit = round(total / float(material["qty"]), 4)
+        if total is None and unit is not None:
+            total = round(unit * float(material["qty"]), 2)
+        can_supply = result.get("can_supply")
         await store.insert("quotes", {
             "id": new_id("q"), "order_id": job["order_id"], "material_id": job["material_id"],
             "material_canonical": material["canonical_name"],
             "supplier": job["supplier"]["name"], "phone": job["supplier"]["phone"],
-            **{k: result.get(k) for k in ["unit_price_eur", "delivery_date", "lead_time_days",
-                                          "payment_terms", "min_order_qty", "summary"]},
+            "can_supply": can_supply if can_supply is not None else True,
+            "unit_price_eur": unit, "total_price_eur": total,
+            **{k: result.get(k) for k in ["delivery_date", "lead_time_days", "payment_terms",
+                                          "min_order_qty", "quote_valid_until", "alternative_spec",
+                                          "notes", "summary"]},
             "quoted_at": now_iso(), "reused": False,
         })
-        await log("Mazed", "agent",
-                  f"{job['supplier']['name']} quoted EUR {result.get('unit_price_eur')}/{job['unit']}",
-                  job["order_id"])
+        if can_supply is False:
+            await log("Mazed", "agent", f"{job['supplier']['name']} cannot supply {job['material_name']} to spec",
+                      job["order_id"])
+        else:
+            await log("Mazed", "agent",
+                      f"{job['supplier']['name']}: EUR {total} total, {result.get('lead_time_days')} days, "
+                      f"{result.get('payment_terms')}", job["order_id"])
     else:
         await log("Mazed", "agent", f"{job['supplier']['name']}: {result['status']}", job["order_id"])
 
@@ -144,7 +197,8 @@ async def compare(order_id: str) -> None:
     for m in await store.list("materials", order_id=order_id):
         quotes = await store.list("quotes", material_id=m["id"])
         relevant = [n for n in notes if n.get("material_canonical") in (None, m["canonical_name"])]
-        ranking = await grok.rank_quotes(m, quotes, relevant) if quotes else []
+        history = await supplier_history(m["canonical_name"])
+        ranking = await grok.rank_quotes(m, quotes, relevant, history) if quotes else []
         top = next((r["quote_id"] for r in sorted(ranking, key=lambda r: r["rank"])), None)
         await store.update("materials", m["id"], {"ranking": ranking, "recommended_quote_id": top})
     await log("Master agent", "agent", "Comparison ready", order_id)
@@ -160,9 +214,11 @@ async def place_orders(order_id: str, selections: list[dict], buyer: str) -> lis
         m = await store.get("materials", sel["material_id"])
         if not q or not m or q["material_id"] != m["id"]:
             raise ValueError(f"Quote {sel['quote_id']} does not belong to material {sel['material_id']}")
+        if q.get("can_supply") is False or q.get("unit_price_eur") is None:
+            raise ValueError(f"{q['supplier']} has no valid quote for {m['name']}")
         await log(buyer, "human", f"Picked {q['supplier']} for {m['name']}", order_id)
         po = {"id": new_id("po"), "order_id": order_id, "material_id": m["id"], "quote_id": q["id"],
-              "supplier": q["supplier"], "amount_eur": round((q["unit_price_eur"] or 0) * m["qty"], 2),
+              "material_canonical": m["canonical_name"], "supplier": q["supplier"], "amount_eur": round((q["unit_price_eur"] or 0) * m["qty"], 2),
               "status": "ordered"}
         chain = await avalanche.create_order(po)
         po.update(chain)

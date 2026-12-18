@@ -20,8 +20,8 @@ class Settings:
 
     # Grok (xAI)
     xai_api_key: str = os.getenv("XAI_API_KEY", "")
-    xai_base_url: str = os.getenv("XAI_BASE_URL", "https://api.x.ai/v1")
-    grok_model: str = os.getenv("GROK_MODEL", "grok-4")
+    xai_base_url: str = os.getenv("XAI_BASE_URL", "https://api.grok.com/v1")
+    grok_model: str = os.getenv("GROK_MODEL", "grok-4.7")
 
     # Mazed
     mazed_api_key: str = os.getenv("MAZED_API_KEY", "")
@@ -42,7 +42,12 @@ class Settings:
     public_api_url: str = os.getenv("PUBLIC_API_URL", "http://localhost:8000")
     web_origin: str = os.getenv("WEB_ORIGIN", "*")
     quote_reuse_days: int = int(os.getenv("QUOTE_REUSE_DAYS", "7"))
-    suppliers_per_material: int = int(os.getenv("SUPPLIERS_PER_MATERIAL", "3"))
+    # How many suppliers each material agent lists, and how many of them Mazed calls.
+    # Known suppliers from history count first. For a live demo keep calls low (2-3).
+    suppliers_per_material: int = int(os.getenv("SUPPLIERS_PER_MATERIAL", "10"))
+    max_calls_per_material: int = int(os.getenv("MAX_CALLS_PER_MATERIAL", "10"))
+    mazed_max_concurrent_calls: int = int(os.getenv("MAZED_MAX_CONCURRENT_CALLS", "3"))
+    call_language: str = os.getenv("CALL_LANGUAGE", "English")
     # Safety: only these numbers may ever be called. Comma separated, E.164.
     allowed_call_numbers: list[str] = [
         n.strip() for n in os.getenv("ALLOWED_CALL_NUMBERS", "").split(",") if n.strip()
