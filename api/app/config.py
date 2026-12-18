@@ -20,8 +20,8 @@ class Settings:
 
     # Grok (xAI)
     xai_api_key: str = os.getenv("XAI_API_KEY", "")
-    xai_base_url: str = os.getenv("XAI_BASE_URL", "https://api.x.ai/v1")
-    grok_model: str = os.getenv("GROK_MODEL", "grok-4")
+    xai_base_url: str = os.getenv("XAI_BASE_URL", "https://api.grok.com/v1")
+    grok_model: str = os.getenv("GROK_MODEL", "grok-4.7")
 
     # Mazed
     mazed_api_key: str = os.getenv("MAZED_API_KEY", "")

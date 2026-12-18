@@ -15,18 +15,21 @@ The JSON shapes that move between agents, the database and the dashboard. Source
 ```json
 {"id": "mat-…", "order_id": "ord-…", "name": "Steel sheet 2 mm", "canonical_name": "steel sheet 2mm",
  "qty": 3500, "unit": "kg", "needed_by": "2027-02-15",
+ "search_brief": "Steel service centre with cold-rolled DC01 sheet 2 mm, cut to size",
  "ranking": [{"quote_id": "q-…", "rank": 1, "reason": "Cheapest, 7 days lead time"}],
  "recommended_quote_id": "q-…"}
 ```
 
-`canonical_name` is lowercase and generic. Overlap checks and quote reuse match on it.
+`canonical_name` is lowercase and generic. Overlap checks, quote reuse and supplier history match on it. `search_brief` is the master agent's instruction to the material agent: what kind of supplier to look for.
 
 ## Supplier (material agent output)
 
 ```json
 {"name": "Donau Metall GmbH", "phone": "+43100000000", "location": "Vienna, Austria",
- "source_url": "https://…"}
+ "source_url": "https://…", "previous_orders": 2}
 ```
+
+`previous_orders` > 0 means the supplier came from our own purchase history for this material, not from web search.
 
 ## Call job (sent to Mazed, `call_jobs` table)
 
@@ -54,7 +57,7 @@ Call result fields plus `id`, `order_id`, `material_id`, `material_canonical`, `
 
 ```json
 {"id": "po-…", "order_id": "ord-…", "material_id": "mat-…", "quote_id": "q-…",
- "supplier": "Donau Metall GmbH", "amount_eur": 10325.0, "tx_hash": "0x…",
+ "material_canonical": "steel sheet 2mm", "supplier": "Donau Metall GmbH", "amount_eur": 10325.0, "tx_hash": "0x…",
  "chain_order_id": 7, "status": "ordered"}
 ```
 
@@ -78,3 +81,12 @@ Call result fields plus `id`, `order_id`, `material_id`, `material_canonical`, `
 {"id": 42, "actor": "Material agent (Steel sheet 2 mm)", "actor_type": "agent",
  "order_id": "ord-…", "action": "Found 3 suppliers", "created_at": "…"}
 ```
+
+## Supplier history (computed by `pipeline.supplier_history`, not a table)
+
+```json
+{"Donau Metall GmbH": {"supplier": "Donau Metall GmbH", "phone": "+43…", "orders": 2,
+  "last_unit_price_eur": 2.95, "last_order_id": "ord-…"}}
+```
+
+Built from `purchase_orders` for one `material_canonical`. Material agents put these suppliers first; the compare step passes it to Grok.

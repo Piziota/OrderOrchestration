@@ -40,9 +40,11 @@ async def run_order(order_id: str) -> None:
         row = {"id": new_id("mat"), "order_id": order_id, "name": m["name"],
                "canonical_name": m["canonical_name"].strip().lower(),
                "qty": float(m["qty"]), "unit": m["unit"], "needed_by": order["due_date"],
+               "search_brief": m.get("search_brief"),
                "ranking": None, "recommended_quote_id": None}
         materials.append(await store.insert("materials", row))
-    await log("Master agent", "agent", f"Planned {len(materials)} materials", order_id)
+    await log("Master agent", "agent",
+              f"Planned {len(materials)} materials, one sourcing agent each", order_id)
 
     await refresh_overlaps()
 
@@ -60,9 +62,23 @@ async def run_order(order_id: str) -> None:
 # ------------------------------------------------------------ 2. material agents
 
 async def prepare_material(order: dict, material: dict) -> list[dict]:
+    """One material agent. Known suppliers from our order history come first,
+    then Grok searches the web for new ones to fill the list."""
     agent = f"Material agent ({material['name']})"
-    suppliers = await grok.find_suppliers(material, order["location"])
-    await log(agent, "agent", f"Found {len(suppliers)} suppliers", order["id"])
+    n = settings.suppliers_per_material
+
+    history = await supplier_history(material["canonical_name"])
+    known = [{"name": h["supplier"], "phone": h["phone"], "location": "",
+              "source_url": None, "previous_orders": h["orders"]}
+             for h in sorted(history.values(), key=lambda h: -h["orders"])][:n]
+    if known:
+        await log(agent, "agent",
+                  f"History: ordered {material['canonical_name']} before from "
+                  + ", ".join(f"{k['name']} ({k['previous_orders']}x)" for k in known), order["id"])
+
+    new = await grok.find_suppliers(material, order["location"], known, max(1, n - len(known)))
+    await log(agent, "agent", f"Found {len(new)} new suppliers", order["id"])
+    suppliers = known + [{**s, "previous_orders": 0} for s in new]
 
     jobs = []
     for i, s in enumerate(suppliers):
@@ -83,6 +99,21 @@ async def prepare_material(order: dict, material: dict) -> list[dict]:
                "status": "pending", "created_at": now_iso()}
         jobs.append(await store.insert("call_jobs", job))
     return jobs
+
+
+async def supplier_history(canonical: str) -> dict[str, dict]:
+    """Our past purchase orders for this material, grouped by supplier:
+    {supplier: {supplier, phone, orders, last_unit_price_eur, last_order_id}}."""
+    out: dict[str, dict] = {}
+    for po in await store.list("purchase_orders", material_canonical=canonical):
+        q = await store.get("quotes", po["quote_id"]) or {}
+        h = out.setdefault(po["supplier"], {"supplier": po["supplier"], "phone": q.get("phone", ""),
+                                            "orders": 0, "last_unit_price_eur": None,
+                                            "last_order_id": None})
+        h["orders"] += 1
+        h["last_unit_price_eur"] = q.get("unit_price_eur")
+        h["last_order_id"] = po["order_id"]
+    return out
 
 
 async def find_fresh_quote(canonical: str, supplier: str) -> dict | None:
@@ -144,7 +175,8 @@ async def compare(order_id: str) -> None:
     for m in await store.list("materials", order_id=order_id):
         quotes = await store.list("quotes", material_id=m["id"])
         relevant = [n for n in notes if n.get("material_canonical") in (None, m["canonical_name"])]
-        ranking = await grok.rank_quotes(m, quotes, relevant) if quotes else []
+        history = await supplier_history(m["canonical_name"])
+        ranking = await grok.rank_quotes(m, quotes, relevant, history) if quotes else []
         top = next((r["quote_id"] for r in sorted(ranking, key=lambda r: r["rank"])), None)
         await store.update("materials", m["id"], {"ranking": ranking, "recommended_quote_id": top})
     await log("Master agent", "agent", "Comparison ready", order_id)
@@ -162,7 +194,7 @@ async def place_orders(order_id: str, selections: list[dict], buyer: str) -> lis
             raise ValueError(f"Quote {sel['quote_id']} does not belong to material {sel['material_id']}")
         await log(buyer, "human", f"Picked {q['supplier']} for {m['name']}", order_id)
         po = {"id": new_id("po"), "order_id": order_id, "material_id": m["id"], "quote_id": q["id"],
-              "supplier": q["supplier"], "amount_eur": round((q["unit_price_eur"] or 0) * m["qty"], 2),
+              "material_canonical": m["canonical_name"], "supplier": q["supplier"], "amount_eur": round((q["unit_price_eur"] or 0) * m["qty"], 2),
               "status": "ordered"}
         chain = await avalanche.create_order(po)
         po.update(chain)

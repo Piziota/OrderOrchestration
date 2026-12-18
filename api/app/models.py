@@ -77,6 +77,7 @@ class Material(BaseModel):
     qty: float
     unit: str
     needed_by: date
+    search_brief: Optional[str] = Field(default=None, description="Master agent's brief: what supplier to look for")
 
 
 class Supplier(BaseModel):
@@ -85,6 +86,7 @@ class Supplier(BaseModel):
     phone: str
     location: str
     source_url: Optional[str] = None
+    previous_orders: int = Field(default=0, description="How often we ordered this material from them before")
 
 
 class CallJob(BaseModel):
@@ -156,6 +158,7 @@ class PurchaseOrder(BaseModel):
     order_id: str
     material_id: str
     quote_id: str
+    material_canonical: str
     supplier: str
     amount_eur: float
     tx_hash: Optional[str] = None

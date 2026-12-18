@@ -25,10 +25,11 @@ Phases and gates: `docs/SYSTEM_DESIGN.md`, "Build plan". Do not start phase 3 ta
 
 | ID | Task | Acceptance criteria | Owner | Status | Depends on |
 | --- | --- | --- | --- | --- | --- |
-| GROK-1 | Real planning call | With `MOCK_GROK=false`, a BMW order returns 2 to 6 sensible materials with canonical names | | todo | |
-| GROK-2 | Web search for suppliers | `find_suppliers` uses xAI web search (see TODO in `grok.py`); returns real suppliers with source URLs | | todo | GROK-1 |
+| GROK-1 | Real planning call | With `MOCK_GROK=false` and `XAI_API_KEY` set, a BMW order returns 2 to 6 sensible materials with canonical names and search briefs | | todo | |
+| GROK-2 | Web search for suppliers | Code done (Responses API + `web_search` tool). Check with a live key: real suppliers with source URLs and phone numbers | | todo | GROK-1 |
 | GROK-3 | Real ranking | `rank_quotes` returns a ranking with one-line reasons; team notes visibly change the order | | todo | GROK-1 |
 | GROK-4 | Combine overlaps | `combine_overlap` asks the best supplier for one quote on the total quantity and stores it | | todo | MAZED-2 |
+| GROK-6 | Master briefs + supplier history | Master agent writes a `search_brief` per material; material agents put suppliers from past purchase orders first, then search for new ones; ranking sees the history | Claude | done | |
 | GROK-5 | Note extractor (optional) | After each completed call, Grok saves supplier lessons from the transcript as notes | | todo | MAZED-3 |
 
 ## Mazed stream

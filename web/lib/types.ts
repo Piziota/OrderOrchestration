@@ -12,6 +12,7 @@ export interface Material {
   qty: number;
   unit: string;
   needed_by: string;
+  search_brief: string | null;
   recommended_quote_id: string | null;
 }
 
@@ -45,6 +46,7 @@ export interface MaterialComparison {
 export interface PurchaseOrder {
   id: string;
   material_id: string;
+  material_canonical: string;
   supplier: string;
   amount_eur: number;
   tx_hash: string | null;
@@ -55,7 +57,7 @@ export interface PurchaseOrder {
 export interface CallJob {
   id: string;
   material_name: string;
-  supplier: { name: string; phone: string };
+  supplier: { name: string; phone: string; previous_orders?: number };
   status: "pending" | "completed" | "no_answer" | "failed";
 }
 

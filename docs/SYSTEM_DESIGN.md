@@ -33,12 +33,12 @@ Rule: only the backend talks to Grok, Mazed and Avalanche. Keys stay on the serv
 Order statuses: `new → planning → calling → comparing → awaiting_pick → ordered → shipped → delivered → paid`.
 
 1. **Order in.** `POST /orders` saves the order (`new`) and runs the pipeline.
-2. **Plan.** Master agent: Grok turns the order into materials with canonical names (`planning`).
+2. **Plan.** Master agent: Grok turns the order into materials with canonical names and a `search_brief` per material that tells its material agent what supplier to look for (`planning`).
 3. **Overlap check.** Open orders are grouped by canonical material; 2+ orders = overlap alert.
-4. **Find suppliers.** One material agent per material, in parallel: Grok web search, 3–5 suppliers.
+4. **Find suppliers.** One material agent per material, in parallel. It first checks `purchase_orders` for suppliers we already bought this material from (supplier history) and puts them first, then uses Grok web search (Responses API, `web_search` tool) to find new suppliers, skipping the known ones.
 5. **Reuse or call.** A quote younger than `QUOTE_REUSE_DAYS` for the same material and supplier is reused. Otherwise a `call_job` is created (`calling`). All jobs are created before any call starts.
 6. **Call results.** Mazed posts to `POST /webhooks/mazed` (mock mode calls the same handler directly). The quote is saved. When no job is `pending`, compare runs.
-7. **Compare.** Grok ranks quotes per material with team notes; a recommended quote per material (`awaiting_pick`).
+7. **Compare.** Grok ranks quotes per material using team notes and our order history with each supplier; a recommended quote per material (`awaiting_pick`).
 8. **Pick.** Buyer chooses one quote per material: `POST /orders/{id}/selections`.
 9. **Order and escrow.** Order agent writes one purchase order per material to `OrderEscrow` and locks the payment (`ordered`).
 10. **Track and pay.** `POST /orders/{id}/status` with `shipped`, then `delivered`; delivery releases escrow (`paid`).
@@ -48,7 +48,7 @@ Order statuses: `new → planning → calling → comparing → awaiting_pick �
 | Agent | Code | Input | Output | Tools |
 | --- | --- | --- | --- | --- |
 | Master: plan | `pipeline.run_order` + `grok.plan_materials` | order | materials | Grok |
-| Material agent | `pipeline.prepare_material` + `grok.find_suppliers` | one material | call jobs or reused quotes | Grok search, quotes table |
+| Material agent | `pipeline.prepare_material` + `pipeline.supplier_history` + `grok.find_suppliers` | one material + its search brief | known + new suppliers, call jobs or reused quotes | purchase history, Grok web search, quotes table |
 | Caller | `pipeline.dispatch_call` + `mazed.start_call` | call job | call result (via webhook) | Mazed |
 | Master: compare | `pipeline.compare` + `grok.rank_quotes` | quotes + notes | ranking, recommended quote | Grok |
 | Overlap check | `pipeline.refresh_overlaps` | open orders | overlaps | none (plain code) |
