@@ -132,3 +132,16 @@ The API preserves matching contacts during edits and labels additions manual.
 Only phone_matched entries or mock fixtures from the matching mode are reused
 for up to 30 days with matching material, spec and destination. The unconfirmed
 status never establishes supplier identity. The allowlist still governs all calls.
+
+
+## Club orders (`GET /shipping`, `POST /shipments`)
+
+`GET /shipping` returns:
+- `lines`: one row per material line in active orders: `material_id, order_id, customer, buyer_id, order_status, material, canonical_name, qty, unit, needed_by, supplier, supplier_location, stage, candidates, shipment_id`.
+  `stage` says where the supplier comes from: `ordered` (purchase order), `quoted` (cheapest quote that can supply), `candidate` (material agent's first supplier), `searching` (none yet).
+- `clubs`: groups of 2+ orders at the same supplier, not yet in a parcel: `supplier, supplier_location, material_ids, order_ids, buyer_ids, ship_by` (earliest needed_by), `same_product` (canonical names needed by 2+ of those orders), `lines`.
+- `product_matches`: the same canonical material in 2+ orders at different suppliers: `canonical_name, total_qty, unit, order_ids, buyer_ids, common_suppliers` (on every order's list), `lines`.
+- `shipments`: clubbed parcels, newest first.
+
+`POST /shipments` with `{"material_ids": [...]}` creates a **Shipment**: `id, supplier, supplier_location, material_ids, order_ids, buyer_ids, ship_by, status ("planned"), created_by, created_at`.
+Rules: 2+ lines, from 2+ orders, all at the same supplier, none already in a parcel. Writes an activity row.

@@ -75,3 +75,11 @@ Phases and gates: `docs/SYSTEM_DESIGN.md`, "Build plan". Do not start phase 3 ta
 | --- | --- | --- | --- | --- | --- |
 | DEMO-1 | Rehearse `docs/DEMO.md` | Two clean runs on the deployed app | | todo | G3 |
 | DEMO-2 | Backup video | Screen recording of one full run saved and shared with the team | | todo | DEMO-1 |
+
+
+## Club orders
+
+| ID | Task | Acceptance criteria | Owner | Status | Depends on |
+| --- | --- | --- | --- | --- | --- |
+| CLUB-1 | Club orders view | `/shipping` page shows who orders what from which supplier; 2+ orders at one supplier can be clubbed into one parcel (`GET /shipping`, `POST /shipments`), logged in activity; test passes | Claude | done | APPROVAL-1 |
+| CLUB-2 | One quote for a clubbed parcel | Mazed asks the supplier for one price and one delivery for the combined quantity | | todo | CLUB-1 |

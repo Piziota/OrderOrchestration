@@ -420,3 +420,133 @@ async def combine_overlap(overlap_id: str, actor: str) -> dict:
               f"Combined {ovl['canonical_name']} across {len(ovl['order_ids'])} orders "
               f"({ovl['total_qty']} {ovl['unit']})")
     return ovl
+
+
+# ------------------------------------------------------------ club orders into one parcel
+
+ACTIVE = OPEN | {"ordered", "shipped"}
+
+
+def _key(name: str) -> str:
+    return " ".join((name or "").lower().split())
+
+
+async def shipping_map() -> dict:
+    """Who orders what from where, and which lines can share one order and one parcel.
+
+    Supplier per material line: the placed purchase order if there is one ("ordered"),
+    else the best quote that can supply ("quoted"), else the material agent's first
+    supplier ("candidate"). Lines group by supplier; 2+ orders at one supplier = one parcel.
+    """
+    orders = {o["id"]: o for o in await store.list("orders") if o["status"] in ACTIVE}
+    pos = {p["material_id"]: p for p in await store.list("purchase_orders")}
+    quotes: dict[str, list[dict]] = {}
+    for q in await store.list("quotes"):
+        quotes.setdefault(q["material_id"], []).append(q)
+    shipped = {}
+    shipments = await store.list("shipments")
+    for sh in shipments:
+        for mid in sh["material_ids"]:
+            shipped[mid] = sh["id"]
+
+    lines = []
+    for m in await store.list("materials"):
+        o = orders.get(m["order_id"])
+        if not o:
+            continue
+        listed = m.get("suppliers") or []
+        where = {_key(s["name"]): s.get("location", "") for s in listed}
+        po = pos.get(m["id"])
+        good = sorted((q for q in quotes.get(m["id"], []) if q.get("can_supply")),
+                      key=lambda q: (q.get("total_price_eur") is None, q.get("total_price_eur") or 0))
+        if po:
+            supplier, stage = po["supplier"], "ordered"
+        elif good:
+            supplier, stage = good[0]["supplier"], "quoted"
+        elif listed:
+            supplier, stage = listed[0]["name"], "candidate"
+        else:
+            supplier, stage = None, "searching"
+        lines.append({
+            "material_id": m["id"], "order_id": o["id"], "customer": o["customer"],
+            "buyer_id": o["buyer_id"], "order_status": o["status"],
+            "material": m["name"], "canonical_name": m["canonical_name"],
+            "qty": m["qty"], "unit": m["unit"], "needed_by": str(m["needed_by"]),
+            "supplier": supplier, "supplier_location": where.get(_key(supplier or ""), ""),
+            "stage": stage, "candidates": [s["name"] for s in listed],
+            "shipment_id": shipped.get(m["id"]),
+        })
+
+    groups: dict[str, list[dict]] = {}
+    for ln in lines:
+        if ln["supplier"] and not ln["shipment_id"]:
+            groups.setdefault(_key(ln["supplier"]), []).append(ln)
+    clubs = []
+    for items in groups.values():
+        if len({i["order_id"] for i in items}) < 2:
+            continue
+        same = {}
+        for i in items:
+            same.setdefault(i["canonical_name"], set()).add(i["order_id"])
+        clubs.append({
+            "supplier": items[0]["supplier"], "supplier_location": items[0]["supplier_location"],
+            "material_ids": [i["material_id"] for i in items],
+            "order_ids": sorted({i["order_id"] for i in items}),
+            "buyer_ids": sorted({i["buyer_id"] for i in items}),
+            "ship_by": min(i["needed_by"] for i in items),
+            "same_product": sorted(k for k, v in same.items() if len(v) > 1),
+            "lines": items,
+        })
+
+    # Same product in 2+ orders but no common supplier yet: suggest one both lists contain.
+    by_product: dict[str, list[dict]] = {}
+    for ln in lines:
+        if not ln["shipment_id"]:
+            by_product.setdefault(ln["canonical_name"], []).append(ln)
+    product_matches = []
+    for name, items in by_product.items():
+        if len({i["order_id"] for i in items}) < 2:
+            continue
+        if len({_key(i["supplier"] or "") for i in items}) == 1 and items[0]["supplier"]:
+            continue  # already in a supplier club above
+        common = set.intersection(*({_key(c) for c in i["candidates"]} for i in items))
+        names = {_key(c): c for i in items for c in i["candidates"]}
+        product_matches.append({
+            "canonical_name": name, "total_qty": round(sum(i["qty"] for i in items), 2),
+            "unit": items[0]["unit"], "order_ids": sorted({i["order_id"] for i in items}),
+            "buyer_ids": sorted({i["buyer_id"] for i in items}),
+            "common_suppliers": sorted(names[k] for k in common), "lines": items,
+        })
+
+    return {"lines": sorted(lines, key=lambda l: (l["supplier"] or "~", l["needed_by"])),
+            "clubs": sorted(clubs, key=lambda c: c["ship_by"]),
+            "product_matches": product_matches,
+            "shipments": sorted(shipments, key=lambda s: str(s.get("created_at") or ""), reverse=True)}
+
+
+async def club_shipment(material_ids: list[str], actor: str) -> dict:
+    """Put material lines from several orders into one order and one parcel at one supplier."""
+    view = await shipping_map()
+    lines = {l["material_id"]: l for l in view["lines"]}
+    picked = [lines.get(mid) for mid in dict.fromkeys(material_ids)]
+    if len(picked) < 2 or any(l is None for l in picked):
+        raise ValueError("Pick at least two open material lines")
+    if any(l["shipment_id"] for l in picked):
+        raise ValueError("A line is already in a shipment")
+    if len({_key(l["supplier"] or "") for l in picked}) != 1 or not picked[0]["supplier"]:
+        raise ValueError("All lines must come from the same supplier")
+    if len({l["order_id"] for l in picked}) < 2:
+        raise ValueError("Lines must come from at least two orders")
+    row = await store.insert("shipments", {
+        "id": new_id("shp"), "supplier": picked[0]["supplier"],
+        "supplier_location": picked[0]["supplier_location"],
+        "material_ids": [l["material_id"] for l in picked],
+        "order_ids": sorted({l["order_id"] for l in picked}),
+        "buyer_ids": sorted({l["buyer_id"] for l in picked}),
+        "ship_by": min(l["needed_by"] for l in picked),
+        "status": "planned", "created_by": actor, "created_at": now_iso(),
+    })
+    await log(actor, "human",
+              f"Clubbed {len(picked)} lines from {len(row['order_ids'])} orders "
+              f"({', '.join(row['buyer_ids'])}) into one parcel from {row['supplier']}, ship by {row['ship_by']}")
+    return row

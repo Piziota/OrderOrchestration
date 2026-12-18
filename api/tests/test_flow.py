@@ -509,3 +509,34 @@ def test_per_material_sourcing_is_idempotent():
         assert first["sourcing_status"] == again["sourcing_status"] == "done"
         assert first["suppliers"] == again["suppliers"]
     assert client.get(f"/orders/{r['id']}").json()["status"] == "awaiting_approval"
+
+
+def test_club_orders_into_one_parcel():
+    store.reset()
+    a = new_order("BMW", "buyer-a")
+    b = new_order("Audi", "buyer-b")
+
+    view = client.get("/shipping").json()
+    assert {l["buyer_id"] for l in view["lines"]} == {"buyer-a", "buyer-b"}
+    assert all(l["supplier"] and l["stage"] in ("quoted", "candidate", "ordered") for l in view["lines"])
+    assert view["clubs"], "same product from the same supplier in two orders should be clubbable"
+    club = view["clubs"][0]
+    assert set(club["order_ids"]) == {a["id"], b["id"]} and club["same_product"]
+
+    bad = client.post("/shipments", json={"material_ids": club["material_ids"][:1]})
+    assert bad.status_code == 400
+
+    r = client.post("/shipments", json={"material_ids": club["material_ids"]})
+    assert r.status_code == 200, r.text
+    ship = r.json()
+    assert ship["supplier"] == club["supplier"] and ship["status"] == "planned"
+    assert set(ship["buyer_ids"]) == {"buyer-a", "buyer-b"}
+
+    again = client.post("/shipments", json={"material_ids": club["material_ids"]})
+    assert again.status_code == 400, "a line can only be in one parcel"
+
+    after = client.get("/shipping").json()
+    assert after["shipments"][0]["id"] == ship["id"]
+    assert all(l["shipment_id"] == ship["id"] for l in after["lines"] if l["material_id"] in club["material_ids"])
+    feed = client.get("/activity?limit=1000").json()
+    assert any("one parcel" in x["action"] for x in feed)

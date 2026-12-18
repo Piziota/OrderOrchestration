@@ -16,7 +16,7 @@ from .agents import pipeline
 from . import directory
 from .config import settings
 from .integrations import avalanche, mazed
-from .models import NoteCreate, OrderCreate, PlanEdit, SelectionRequest, StatusUpdate
+from .models import ClubRequest, NoteCreate, OrderCreate, PlanEdit, SelectionRequest, StatusUpdate
 from .store import log, now_iso, store
 
 app = FastAPI(title="Order Agent API", version="0.1.0")
@@ -241,6 +241,20 @@ async def combine(overlap_id: str, actor: str = Depends(identity)):
     if not await store.get("overlap_alerts", overlap_id):
         raise HTTPException(404, "Overlap not found")
     return await pipeline.combine_overlap(overlap_id, actor)
+
+
+@team.get("/shipping")
+async def shipping():
+    """Who orders what from where, plus lines that can share one parcel."""
+    return await pipeline.shipping_map()
+
+
+@team.post("/shipments")
+async def club(body: ClubRequest, actor: str = Depends(identity)):
+    try:
+        return await pipeline.club_shipment(body.material_ids, actor)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 @team.get("/notes")

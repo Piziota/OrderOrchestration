@@ -245,6 +245,24 @@ class Overlap(BaseModel):
     unit: str
 
 
+class ClubRequest(BaseModel):
+    material_ids: list[str] = Field(description="Material lines from 2+ orders at the same supplier")
+
+
+class Shipment(BaseModel):
+    """One order and one parcel at one supplier, covering lines from several orders."""
+    id: str
+    supplier: str
+    supplier_location: str = ""
+    material_ids: list[str]
+    order_ids: list[str]
+    buyer_ids: list[str]
+    ship_by: date
+    status: str = "planned"
+    created_by: str
+    created_at: Optional[datetime] = None
+
+
 class Activity(BaseModel):
     id: int
     actor: str

@@ -227,6 +227,21 @@ begin
   end if;
 end $$;
 
+-- Club orders: one order and one parcel at one supplier for lines from several orders.
+create table if not exists shipments (
+  id text primary key,
+  supplier text not null,
+  supplier_location text not null default '',
+  material_ids jsonb not null,
+  order_ids jsonb not null,
+  buyer_ids jsonb not null,
+  ship_by date not null,
+  status text not null default 'planned',
+  created_by text not null,
+  created_at timestamptz not null default now()
+);
+alter table shipments enable row level security;
+
 -- ---------------------------------------------------------------------------
 -- Mazed voice agent ("Sophie"). The Mazed canvas (mazed/mazed-calls.json)
 -- calls these two functions with the publishable key. See docs/MAZED.md.

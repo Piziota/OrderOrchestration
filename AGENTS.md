@@ -6,7 +6,7 @@ Read this file fully before changing anything. Then read `docs/SYSTEM_DESIGN.md`
 
 An AI agent for order planning and supplier sourcing, built at the Grok Build Hackathon Vienna (Dec 2026).
 
-A customer order comes in. Grok splits it into raw materials. One material agent per material finds suppliers. Mazed phones each supplier and asks for price, delivery date and payment terms. Grok compares the quotes. A human buyer picks one supplier per material. The purchase order and its payment go into an escrow contract on Avalanche (Fuji testnet), and the payment is released when delivery is confirmed. A team view shows who works on which order, flags materials that several orders share, and keeps shared supplier quotes and notes.
+A customer order comes in. Grok splits it into raw materials. One material agent per material finds suppliers. Mazed phones each supplier and asks for price, delivery date and payment terms. Grok compares the quotes. A human buyer picks one supplier per material. The purchase order and its payment go into an escrow contract on Avalanche (Fuji testnet), and the payment is released when delivery is confirmed. A team view shows who works on which order, flags materials that several orders share, and keeps shared supplier quotes and notes. A "Club orders" view shows every buyer which supplier each order line goes to, and lets the team put lines from several orders at the same supplier into one order and one parcel.
 
 ## How the product's agents work together
 
@@ -47,6 +47,7 @@ Rules that follow from this flow:
 | `api/tests/test_flow.py` | Mock end-to-end tests | all |
 | `contracts/OrderEscrow.sol` | Escrow smart contract | avalanche |
 | `supabase/schema.sql` | Database tables | backend |
+| `web/app/shipping/page.tsx` | Club orders: who orders what from where, one parcel per supplier | web |
 | `mazed/mazed-calls.json` | Mazed canvas project (voice agent Sophie) | mazed |
 | `docs/MAZED.md` | How the Mazed agent reads and writes Supabase | mazed |
 | `web/` | Next.js dashboard | web |

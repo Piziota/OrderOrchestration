@@ -143,3 +143,25 @@ export interface PlanMaterial {
 }
 
 export interface Plan { order_id: string; status: OrderStatus; materials: PlanMaterial[] }
+
+// Club orders: who orders what from where, and lines that can share one parcel.
+export interface ShippingLine {
+  material_id: string; order_id: string; customer: string; buyer_id: string; order_status: OrderStatus;
+  material: string; canonical_name: string; qty: number; unit: string; needed_by: string;
+  supplier: string | null; supplier_location: string;
+  stage: "ordered" | "quoted" | "candidate" | "searching";
+  candidates: string[]; shipment_id: string | null;
+}
+export interface Club {
+  supplier: string; supplier_location: string; material_ids: string[]; order_ids: string[];
+  buyer_ids: string[]; ship_by: string; same_product: string[]; lines: ShippingLine[];
+}
+export interface ProductMatch {
+  canonical_name: string; total_qty: number; unit: string; order_ids: string[]; buyer_ids: string[];
+  common_suppliers: string[]; lines: ShippingLine[];
+}
+export interface Shipment {
+  id: string; supplier: string; supplier_location: string; material_ids: string[]; order_ids: string[];
+  buyer_ids: string[]; ship_by: string; status: string; created_by: string; created_at?: string;
+}
+export interface ShippingView { lines: ShippingLine[]; clubs: Club[]; product_matches: ProductMatch[]; shipments: Shipment[] }

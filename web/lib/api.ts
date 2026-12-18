@@ -1,6 +1,6 @@
 // Thin client for the FastAPI backend. Base URL from NEXT_PUBLIC_API_URL.
 import type {
-  Activity, Buyer, MaterialComparison, Note, Order, Overlap, Plan, PurchaseOrder, Supplier,
+  Activity, Buyer, MaterialComparison, Note, Order, Overlap, Plan, PurchaseOrder, Shipment, ShippingView, Supplier,
 } from "./types";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -51,4 +51,7 @@ export const api = {
   addNote: (body: { author: string; body: string; supplier?: string }) =>
     call<Note>("/notes", { method: "POST", body: JSON.stringify(body) }),
   activity: () => call<Activity[]>("/activity"),
+  shipping: () => call<ShippingView>("/shipping"),
+  club: (material_ids: string[]) =>
+    call<Shipment>("/shipments", { method: "POST", body: JSON.stringify({ material_ids }) }),
 };
