@@ -10,8 +10,6 @@ import pytest
 for switch in ("MOCK_GROK", "MOCK_MAZED", "MOCK_CHAIN"):
     os.environ[switch] = "true"
 os.environ["SUPABASE_URL"] = ""
-os.environ["SUPPLIER_SUPABASE_URL"] = ""
-os.environ["SUPPLIER_SUPABASE_SERVICE_KEY"] = ""
 
 from fastapi.testclient import TestClient  # noqa: E402
 

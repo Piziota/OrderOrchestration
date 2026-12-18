@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .config import settings
-from .store import directory, now_iso
+from .store import store, now_iso
 
 
 def key(*parts):
@@ -149,20 +149,20 @@ def candidate(row, link):
 
 async def save(raw, material, destination):
     rows, links = await discover(raw, material, destination)
-    await directory.upsert_many("suppliers", rows)
-    await directory.upsert_many("supplier_materials", links)
+    await store.upsert_many("suppliers", rows)
+    await store.upsert_many("supplier_materials", links)
     return [candidate(r, link) for r, link in zip(rows, links)]
 
 
 async def cached(material, destination):
-    links = await directory.list("supplier_materials", material=normalize(material["canonical_name"]),
+    links = await store.list("supplier_materials", material=normalize(material["canonical_name"]),
                                  destination=normalize(destination))
     cutoff = datetime.now(timezone.utc) - timedelta(days=30)
     matches = [link for link in links if link["spec"] == normalize(material.get("spec") or "")
                and datetime.fromisoformat(link["seen_at"]) >= cutoff]
     if not matches:
         return []
-    contacts = {row["id"]: row for row in await directory.list("suppliers", origin=origin())
+    contacts = {row["id"]: row for row in await store.list("suppliers", origin=origin())
                 if row["verification_status"] in ("mock", "phone_matched")
                 and datetime.fromisoformat(row["checked_at"]) >= cutoff}
     return [candidate(contacts[m["supplier_id"]], m) for m in matches if m["supplier_id"] in contacts]

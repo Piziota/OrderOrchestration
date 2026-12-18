@@ -181,15 +181,6 @@ def make_store():
 
 
 store = make_store()
-if bool(settings.directory_url) != bool(settings.directory_key):
-    raise ValueError("Configure both supplier database settings or leave both empty")
-if settings.directory_url:
-    directory = SupabaseStore(settings.directory_url, settings.directory_key)
-elif isinstance(store, MemoryStore):
-    directory = store
-else:
-    # Never infer the write destination from a Vercel integration.
-    directory = MemoryStore()
 
 
 async def log(actor: str, actor_type: str, action: str, order_id: Optional[str] = None) -> None:

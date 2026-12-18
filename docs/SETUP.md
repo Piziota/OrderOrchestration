@@ -73,17 +73,10 @@ Planning and supplier search run inside order creation. Approval queues calls in
 
 ## Supplier directory
 
-The procurement API keeps its existing SUPABASE_URL and server key. The directory
-has an explicit write destination. Confirm the Supabase project reference first.
-Apply supabase/suppliers.sql to the chosen project, independently of schema.sql.
-It can be the order project or a separate project. The script creates two
-RLS-protected tables, no order-table dependencies and no demo rows.
-
-Configure SUPPLIER_SUPABASE_URL and SUPPLIER_SUPABASE_SERVICE_KEY together on
-the API server. Use the URL and service role secret of the same selected
-project. Restart and check that GET /health shows supplier_store as SupabaseStore.
-Without both variables the directory is memory-only and lost on a cold start.
-Setting just one variable fails startup. Never expose the server key to Next.js.
+Apply supabase/suppliers.sql in the same project as supabase/schema.sql.
+Both use the existing server-side Supabase connection. No new credential is
+required. The supplier migration creates two protected tables without demo
+rows. In-memory development mode resets both orders and contacts on restart.
 
 Open Suppliers in the dashboard after creating an order. New Grok searches
 populate the directory before approval. Existing order snapshots remain
