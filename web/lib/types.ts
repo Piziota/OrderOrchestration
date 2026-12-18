@@ -1,7 +1,7 @@
 // Mirrors api/app/models.py. Change both in the same commit.
 
 export type OrderStatus =
-  | "new" | "planning" | "sourcing" | "awaiting_approval" | "calling" | "comparing" | "awaiting_pick"
+  | "new" | "planning" | "awaiting_approval" | "sourcing" | "calling" | "comparing" | "awaiting_pick"
   | "ordered" | "shipped" | "delivered" | "paid" | "failed";
 
 export interface Material {
@@ -24,6 +24,8 @@ export interface Quote {
   supplier: string;
   phone: string;
   can_supply: boolean;
+  eligible: boolean;
+  mock_source: boolean | null;
   unit_price_eur: number | null;
   total_price_eur: number | null;
   delivery_date: string | null;
@@ -65,7 +67,8 @@ export interface CallJob {
   id: string;
   material_name: string;
   supplier: { name: string; phone: string; previous_orders?: number };
-  status: "pending" | "completed" | "no_answer" | "failed";
+  started_at?: string | null;
+  status: "queued" | "pending" | "completed" | "no_answer" | "failed";
 }
 
 export interface Order {
@@ -116,6 +119,10 @@ export interface Activity {
 }
 
 export interface Supplier {
+  supplier_id?: string;
+  verification_status?: string;
+  product_url?: string | null;
+  evidence?: string | null;
   name: string;
   phone: string;
   location?: string;

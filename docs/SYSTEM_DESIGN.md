@@ -30,22 +30,22 @@ Rule: only the backend talks to Grok, Mazed and Avalanche. Keys stay on the serv
 
 ## End-to-end flow
 
-Order statuses: `new → planning → sourcing → awaiting_approval → calling → comparing → awaiting_pick → ordered → shipped → delivered → paid`.
+Order statuses: `new → planning → sourcing → awaiting_approval → sourcing → calling → comparing → awaiting_pick → ordered → shipped → delivered → paid`.
+
 
 `POST /orders` runs the master agent (step 2) and stops at `sourcing`. The dashboard then calls `POST /orders/{id}/materials/{mid}/source` once per material, in parallel, so every web search gets the host's full 300 s; when all are done or failed the order moves to `awaiting_approval`. A failed search does not fail the order. `POST /orders/{id}/approve` runs steps 5b onward. See `AGENTS.md`, "How the product's agents work together".
 
 1. **Order in.** `POST /orders` saves the order (`new`) and runs the pipeline.
 2. **Plan.** Master agent: Grok turns the order into materials with canonical names and a `search_brief` per material that tells its material agent what supplier to look for (`planning`).
 3. **Overlap check.** Open orders are grouped by canonical material; 2+ orders = overlap alert.
-4. **Find suppliers.** One material agent per material, in parallel. It first checks `purchase_orders` for suppliers we already bought this material from (supplier history) and puts them first, then uses Grok web search (Responses API, `web_search` tool) to find new suppliers, skipping the known ones.
-5. **Human approval.** The order waits at `awaiting_approval` with each material's `suppliers` list saved. The buyer checks each material's spec and supplier list, edits them, and approves. No call starts before that.
-5b. **Reuse or call.** A quote younger than `QUOTE_REUSE_DAYS` for the same material and supplier is reused. Otherwise a `call_job` is created (`calling`). All jobs are created before any call starts.
-6. **Calls.** Mazed calls the approved suppliers one by one, in the approved order (up to `MAX_CALLS_PER_MATERIAL`; `MAZED_MAX_CONCURRENT_CALLS=1`). Script in `mazed.CALL_SCRIPT`: state the requirement and exact spec → can you supply it? (no: ask closest spec, end) → price → delivery time → payment terms → minimum order → quote validity → anything else → read back, no commitment.
-7. **Call results.** Mazed posts to `POST /webhooks/mazed` (mock mode calls the same handler directly). The quote is saved. When no job is `pending`, compare runs.
+4. **Find suppliers.** One material agent per material, in parallel. It first checks `purchase_orders` for suppliers we already bought this material from (supplier history) and puts them first, then uses Grok web search (Responses API, `web_search` tool) to find new suppliers, skipping the known ones. The owner reviews and edits specifications and supplier order before approval.
+5. **Reuse or call.** A quote younger than `QUOTE_REUSE_DAYS` with matching source, supplier, phone, specification, quantity, unit, material, destination, due date and unexpired validity is reused. Otherwise a `call_job` is created (`calling`). All jobs are created before any call starts.
+6. **Calls.** Mazed calls each listed supplier (up to `MAX_CALLS_PER_MATERIAL`, at most `MAZED_MAX_CONCURRENT_CALLS` at once). Script in `mazed.CALL_SCRIPT`: state the requirement and exact spec → can you supply it? (no: ask closest spec, end) → price → delivery time → payment terms → minimum order → quote validity → anything else → read back, no commitment.
+7. **Call results.** Mazed posts to `POST /webhooks/mazed` (mock mode calls the same handler directly). The quote is saved. When no job is `pending` or `queued`, compare runs.
 8. **Compare.** Grok ranks quotes per material using team notes and our order history with each supplier; a recommended quote per material (`awaiting_pick`).
 9. **Pick.** Buyer chooses one quote per material: `POST /orders/{id}/selections`.
-10. **Order and escrow.** Order agent writes one purchase order per material to `OrderEscrow` and locks the payment (`ordered`).
-11. **Track and pay.** `POST /orders/{id}/status` with `shipped`, then `delivered`; delivery releases escrow (`paid`).
+10. **Order and escrow.** Order agent creates a batch of simulated purchase orders (`ordered`).
+11. **Track and pay.** `POST /orders/{id}/status` with `shipped`, then `delivered`; each delivery simulates release for its own PO (`paid`).
 
 ## Agents
 
@@ -66,12 +66,15 @@ Order statuses: `new → planning → sourcing → awaiting_approval → calling
 | `POST /orders` | web | Create order; master agent plans materials; stops at `sourcing` |
 | `POST /orders/{id}/materials/{mid}/source` | web (once per material, in parallel) | One material agent: history + Grok web search; idempotent |
 | `POST /orders/{id}/source` | tests, scripts | All material agents in one request |
+
+| `POST /orders/{id}/approve` | assigned buyer | Queue approved calls |
+| `POST /calls/tick` | authenticated scheduler or UI | Check timeouts and dispatch queued calls |
 | `GET /orders` · `GET /orders/{id}` | web | Orders; one order with materials, calls, purchase orders |
 | `GET /orders/{id}/plan` | web | Spec, brief and supplier list per material (what the buyer approves) |
 | `PUT /orders/{id}/plan?buyer=` | web | Buyer edits: spec, supplier list and call order (only while `awaiting_approval`) |
 | `POST /orders/{id}/approve?buyer=` | web | Human approval gate: creates call jobs from the approved lists and starts calls |
 | `GET /orders/{id}/comparison` | web | Quotes and ranking per material |
-| `POST /orders/{id}/selections?buyer=` | web | Picks → purchase orders + escrow |
+| `POST /orders/{id}/selections` | web | Picks → purchase orders + escrow |
 | `POST /orders/{id}/status` | web (demo buttons) | `shipped` or `delivered` (releases escrow) |
 | `POST /webhooks/mazed` | Mazed | Call result |
 | `GET /team/board` | web | Buyers with their orders |

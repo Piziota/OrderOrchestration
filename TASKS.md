@@ -25,6 +25,7 @@ Phases and gates: `docs/SYSTEM_DESIGN.md`, "Build plan". Do not start phase 3 ta
 
 | ID | Task | Acceptance criteria | Owner | Status | Depends on |
 | --- | --- | --- | --- | --- | --- |
+| GROK-DIRECTORY | Supplier directory | Local directory, phone checks and benchmark harness tested. Live tables created. Live Grok benchmark pending | Codex | doing | |
 | GROK-1 | Real planning call | With `MOCK_GROK=false` and `XAI_API_KEY` set, a BMW order returns 2 to 6 sensible materials with canonical names and search briefs. Verified live: steel sheet + quench-and-temper + zinc plating, ~55 s | Claude | done | |
 | GROK-2 | Web search for suppliers | Code done (Responses API + `web_search` tool). Verified live 18 Dec: 25 real suppliers for the BMW bracket, all with phone and source URL | Claude | done | GROK-1 |
 | GROK-3 | Real ranking | `rank_quotes` returns a ranking with one-line reasons; team notes visibly change the order | | todo | GROK-1 |
@@ -47,7 +48,7 @@ Phases and gates: `docs/SYSTEM_DESIGN.md`, "Build plan". Do not start phase 3 ta
 | MAZED-1 | Set up the Mazed calling agent | Script and answer fields done in code (`mazed.CALL_SCRIPT`, `RESULT_FIELDS`, Claude). Left: create the agent in Mazed with that script, add the extraction fields with the same names, test call to a team phone | | doing | Mazed API docs |
 | MAZED-2 | Implement `start_call` | With `MOCK_MAZED=false`, a call job dials an allowed number and passes `call_id` as metadata; calls run one by one (`MAZED_MAX_CONCURRENT_CALLS=1`) | | todo | MAZED-1, Mazed API docs |
 | MAZED-3 | Implement `parse_webhook` | A real Mazed webhook payload becomes a `CallResult`; quote appears in the comparison | | todo | MAZED-2, OPS-2 |
-| MAZED-4 | Timeouts | Calls still `pending` after 3 minutes become `no_answer`, and the order moves on to compare | | todo | MAZED-2 |
+| MAZED-4 | Timeouts | Calls still `pending` after 3 minutes become `no_answer`, and the order moves on to compare | Codex | done | MAZED-2 |
 | MAZED-5 | Recorded backup results | A switch that replays saved real results if live calls fail on stage | | todo | MAZED-3 |
 
 ## Avalanche stream

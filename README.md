@@ -2,20 +2,13 @@
 
 An AI agent for order planning and supplier sourcing. Built at the **Grok Build Hackathon Vienna**, December 2026.
 
-**Grok** plans the order and finds suppliers · **Mazed** phones the suppliers · a **buyer** picks · **Avalanche** holds the payment until delivery · a **team view** shows who works on what and shares quotes and lessons across orders.
+**Grok** plans the order and finds suppliers · **Mazed** phones the suppliers · a **buyer** picks · payment is simulated per purchase order · a **team view** shows who works on what and shares quotes and lessons across orders.
 
 **Live:** dashboard https://order-orchestration-web-amber.vercel.app · API https://order-orchestration-api-umber.vercel.app/docs
 
-## Run it (mock mode, no keys needed)
+## Run it (mock mode)
 
-```bash
-cd api && pip install -r requirements.txt && pytest -q
-uvicorn app.main:app --reload          # API on :8000, docs at /docs
-
-cd web && npm install && npm run dev   # dashboard on :3000
-```
-
-Create an order on the dashboard and follow it from planning to paid.
+Follow [local setup](docs/SETUP.md#local-run) to create a buyer token and start both services. Sign in, draft an order, approve its material list, select quotes and confirm each delivery individually. See [Mazed readiness](docs/SETUP.md#mazed-readiness) before enabling any calls.
 
 ## Repo
 
@@ -37,4 +30,4 @@ Humans and AI coding agents follow the same rules: start with [`AGENTS.md`](AGEN
 | --- | --- |
 | Mazed: best voice call agent | Supplier calls with a fixed 5-question script, results as structured quotes |
 | Imploa (Beyond the Terminal): shared workspace for a team and its AI agents | Team board, overlap alerts, shared quotes and notes, human + agent activity feed; built in Imploa |
-| Onchain agents (Avalanche) | Order agent writes purchase orders and escrow to `OrderEscrow` on Fuji |
+| Onchain agents (Avalanche) | Deferred. Payments are simulated |

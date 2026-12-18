@@ -14,15 +14,17 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+import math
 from datetime import datetime, timedelta, timezone
 
 from ..config import settings
+from .. import directory
 from ..integrations import avalanche, grok, mazed
 from ..store import log, now_iso, store
 
 
 def new_id(prefix: str) -> str:
-    return f"{prefix}-{uuid.uuid4().hex[:8]}"
+    return f"{prefix}-{uuid.uuid4().hex}"
 
 
 async def set_order_status(order_id: str, status: str) -> None:
@@ -117,17 +119,22 @@ async def find_material_suppliers(order: dict, material: dict) -> list[dict]:
     n = settings.suppliers_per_material
 
     history = await supplier_history(material["canonical_name"])
-    known = [{"name": h["supplier"], "phone": h["phone"], "location": "",
-              "source_url": None, "previous_orders": h["orders"]}
-             for h in sorted(history.values(), key=lambda h: -h["orders"])][:n]
-    if known:
+    known = await directory.cached(material, order["location"])
+    for contact in known:
+        contact["previous_orders"] = history.get(contact["name"], {}).get("orders", 0)
+    known.sort(key=lambda c: -c["previous_orders"])
+    known = known[:n]
+    if history and known:
         await log(agent, "agent",
                   f"History: ordered {material['canonical_name']} before from "
                   + ", ".join(f"{k['name']} ({k['previous_orders']}x)" for k in known), order["id"])
 
-    new = await grok.find_suppliers(material, order["location"], known, max(1, n - len(known)))
+    raw = await grok.find_suppliers(material, order["location"], known, n - len(known)) if len(known) < n else []
+    new = await directory.save(raw, material, order["location"])
+    for contact in new:
+        contact["previous_orders"] = history.get(contact["name"], {}).get("orders", 0)
     await log(agent, "agent", f"Found {len(new)} new suppliers", order["id"])
-    suppliers = known + [{**s, "previous_orders": 0} for s in new]
+    suppliers = known + new
     missing = sum(1 for s in suppliers if not s.get("phone"))
     if missing:
         await log(agent, "agent", f"{missing} suppliers have no phone number", order["id"])
@@ -150,33 +157,40 @@ async def update_plan(order_id: str, edits: list[dict], actor: str) -> None:
         if e.get("spec") is not None and e["spec"] != m.get("spec"):
             fields["spec"] = e["spec"]
         if e.get("suppliers") is not None:
-            fields["suppliers"] = [{"previous_orders": 0, "location": "", "source_url": None, **s}
-                                   for s in e["suppliers"]]
+            existing = {(s["name"], s["phone"]): s for s in m.get("suppliers") or []}
+            fields["suppliers"] = [existing.get((s["name"], s["phone"])) or {
+                "name": s["name"], "phone": s["phone"], "location": s.get("location", ""),
+                "previous_orders": 0, "source_url": None, "verification_status": "manual"
+            } for s in e["suppliers"]]
         if fields:
             await store.update("materials", m["id"], fields)
             await log(actor, "human", f"Edited {', '.join(fields)} for {m['name']}", order_id)
 
 
-async def approve(order_id: str, actor: str) -> None:
-    """The only way calls start. Creates call jobs from the approved lists, in order."""
-    order = await store.get("orders", order_id)
-    if order["status"] != "awaiting_approval":
-        raise PermissionError(f"Order is {order['status']}, not awaiting_approval")
-    await store.update("orders", order_id, {"approved_by": actor, "approved_at": now_iso()})
-    await log(actor, "human", "Approved specs and supplier lists, calls can start", order_id)
-    await set_order_status(order_id, "calling")
-
+async def approve(order, actor):
+    order_id = order["id"]
     materials = await store.list("materials", order_id=order_id)
-    job_lists = [await prepare_calls(order, m) for m in materials]
-    jobs = [j for jl in job_lists for j in jl]  # all jobs exist before any call starts
-    if not jobs:
-        await compare(order_id)
-        return
-    slots = asyncio.Semaphore(settings.mazed_max_concurrent_calls)
-    await asyncio.gather(*(dispatch_call(j, slots) for j in jobs))
+    if not materials or any(not math.isfinite(m["qty"]) or m["qty"] <= 0
+                            or not m["unit"].strip() or not m["name"].strip() for m in materials):
+        raise ValueError("Invalid material plan")
+    if settings.mazed_max_concurrent_calls < 1:
+        raise ValueError("Call capacity must be positive")
+    if not settings.mock_mazed and not (
+        settings.mazed_webhook_secret and settings.allowed_call_numbers and settings.mazed_agent_id
+        and settings.mazed_api_key and settings.mazed_base_url.startswith("https://")
+        and settings.public_api_url.startswith("https://")
+    ):
+        raise ValueError("Configure Mazed, HTTPS, webhook secret and team phones first")
+    if not await store.transition("orders", order_id, "awaiting_approval", status="sourcing",
+                                  approved_by=actor, approved_at=now_iso()):
+        raise ValueError("Plan is not awaiting approval")
+    await log(actor, "human", "Approved material plan", order_id)
+    await refresh_overlaps()
+    for material in materials:
+        await prepare_calls(order, material)
+    await set_order_status(order_id, "calling")
+    await service_calls(order_id)
 
-
-# ------------------------------------------------------------ 4. calls
 
 async def prepare_calls(order: dict, material: dict) -> list[dict]:
     """Call jobs for the approved suppliers, in the approved order."""
@@ -193,7 +207,7 @@ async def prepare_calls(order: dict, material: dict) -> list[dict]:
         if not settings.mock_mazed and settings.allowed_call_numbers:
             s = {**s, "phone": settings.allowed_call_numbers[i % len(settings.allowed_call_numbers)]}
 
-        reused = await find_fresh_quote(material["canonical_name"], s["name"])
+        reused = await find_fresh_quote(material, order, s)
         if reused:
             await store.insert("quotes", {**reused, "id": new_id("q"), "order_id": order["id"],
                                           "material_id": material["id"], "reused": True})
@@ -204,7 +218,7 @@ async def prepare_calls(order: dict, material: dict) -> list[dict]:
                "supplier": s, "material_name": material["name"], "spec": material.get("spec"),
                "qty": material["qty"],
                "unit": material["unit"], "needed_by": material["needed_by"],
-               "status": "pending", "created_at": now_iso()}
+               "status": "queued", "created_at": now_iso()}
         jobs.append(await store.insert("call_jobs", job))
     return jobs
 
@@ -224,86 +238,102 @@ async def supplier_history(canonical: str) -> dict[str, dict]:
     return out
 
 
-async def find_fresh_quote(canonical: str, supplier: str) -> dict | None:
+def eligible(q):
+    return (q.get("mock_source") is settings.mock_mazed
+            and q.get("can_supply") is True and (q.get("unit_price_eur") or 0) > 0
+            and (q.get("total_price_eur") or 0) > 0
+            and (not q.get("quote_valid_until") or q["quote_valid_until"] >= now_iso()[:10]))
+
+
+async def find_fresh_quote(material, order, supplier):
     cutoff = datetime.now(timezone.utc) - timedelta(days=settings.quote_reuse_days)
-    for q in await store.list("quotes", material_canonical=canonical, supplier=supplier):
-        if (q.get("can_supply") is not False and q.get("unit_price_eur") is not None
-                and datetime.fromisoformat(q["quoted_at"]) >= cutoff):
+    rows = await store.list("quotes", material_canonical=material["canonical_name"],
+                            supplier=supplier["name"])
+    for q in sorted(rows, key=lambda row: row["quoted_at"], reverse=True):
+        if (q["reused"] or not eligible(q) or not q.get("quote_valid_until")
+                or q["phone"] != supplier["phone"] or datetime.fromisoformat(q["quoted_at"]) < cutoff):
+            continue
+        original = await store.get("materials", q["material_id"])
+        previous = await store.get("orders", q["order_id"])
+        if (original and previous and previous["location"] == order["location"]
+                and all(original.get(k) == material.get(k)
+                        for k in ("name", "spec", "qty", "unit", "needed_by"))):
             return q
     return None
 
 
-async def dispatch_call(job: dict, slots: asyncio.Semaphore) -> None:
+async def service_calls(order_id=None):
+    """Run on approval, callbacks and scheduled ticks. Slots survive HTTP requests."""
+    check = {order_id} if order_id else {
+        o["id"] for o in await store.list("orders", status="calling")}
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=3)
+    for job in await store.list("call_jobs", status="pending"):
+        if datetime.fromisoformat(job["started_at"]) <= cutoff:
+            await handle_call_result({"call_id": job["id"], "status": "no_answer"})
+            check.add(job["order_id"])
+    while job := await store.claim_call(settings.mazed_max_concurrent_calls):
+        check.add(job["order_id"])
+        await dispatch_call(job)
+    for oid in check:
+        jobs = await store.list("call_jobs", order_id=oid)
+        if not any(j["status"] in ("queued", "pending") for j in jobs):
+            if await store.transition("orders", oid, "calling", status="comparing"):
+                try:
+                    await compare(oid)
+                except Exception:
+                    await store.transition("orders", oid, "comparing", status="calling")
+                    raise
+
+
+async def dispatch_call(job):
     order = await store.get("orders", job["order_id"])
-    if not order.get("approved_by"):  # hard rule: no call without human approval
+    if not order or order["status"] != "calling" or not order.get("approved_by"):
         raise PermissionError("Order not approved, refusing to call")
     await log("Mazed", "agent", f"Calling {job['supplier']['name']} about {job['material_name']}",
               job["order_id"])
     try:
-        async with slots:  # limit simultaneous calls to Mazed
-            result = await mazed.start_call(job)
-    except Exception as e:  # noqa: BLE001 - any failure marks the call failed
-        result = {"call_id": job["id"], "status": "failed", "summary": str(e)}
-    if result is not None:  # mock mode or immediate failure
+        result = await mazed.start_call(job)
+    except Exception:
+        result = {"call_id": job["id"], "status": "failed"}
+    if result is not None:
         await handle_call_result(result)
 
-
-# ------------------------------------------------------------ 3. call results
 
 async def handle_call_result(result: dict) -> None:
     """Shared by the mock and POST /webhooks/mazed."""
     job = await store.get("call_jobs", result["call_id"])
     if job is None or job["status"] != "pending":
         return  # unknown or duplicate webhook
-    await store.update("call_jobs", job["id"], {"status": result["status"]})
+    quote = None
 
     if result["status"] == "completed":
         material = await store.get("materials", job["material_id"])
-        unit = result.get("unit_price_eur")
-        total = result.get("total_price_eur")
-        if unit is None and total is not None and material["qty"]:
-            unit = round(total / float(material["qty"]), 4)
-        if total is None and unit is not None:
-            total = round(unit * float(material["qty"]), 2)
-        can_supply = result.get("can_supply")
-        await store.insert("quotes", {
+        unit, total = mazed.prices(result.get("unit_price_eur"), result.get("total_price_eur"),
+                                   material["qty"])
+        can_supply = result.get("can_supply") is True
+        quote = {
             "id": new_id("q"), "order_id": job["order_id"], "material_id": job["material_id"],
             "material_canonical": material["canonical_name"],
             "supplier": job["supplier"]["name"], "phone": job["supplier"]["phone"],
-            "can_supply": can_supply if can_supply is not None else True,
+            "can_supply": can_supply,
             "unit_price_eur": unit, "total_price_eur": total,
             **{k: result.get(k) for k in ["delivery_date", "lead_time_days", "payment_terms",
                                           "min_order_qty", "quote_valid_until", "alternative_spec",
                                           "notes", "summary"]},
-            "quoted_at": now_iso(), "reused": False,
-        })
-        if can_supply is False:
-            await log("Mazed", "agent", f"{job['supplier']['name']} cannot supply {job['material_name']} to spec",
-                      job["order_id"])
-        else:
-            await log("Mazed", "agent",
-                      f"{job['supplier']['name']}: EUR {total} total, {result.get('lead_time_days')} days, "
-                      f"{result.get('payment_terms')}", job["order_id"])
-    else:
+            "quoted_at": now_iso(), "reused": False, "mock_source": settings.mock_mazed,
+        }
+    if await store.finish_call(job["id"], result["status"], quote):
         await log("Mazed", "agent", f"{job['supplier']['name']}: {result['status']}", job["order_id"])
 
-    pending = [j for j in await store.list("call_jobs", order_id=job["order_id"])
-               if j["status"] == "pending"]
-    order = await store.get("orders", job["order_id"])
-    if not pending and order["status"] == "calling":
-        await compare(job["order_id"])
-
-
-# ------------------------------------------------------------ 4. compare
 
 async def compare(order_id: str) -> None:
-    await set_order_status(order_id, "comparing")
     notes = await store.list("notes")
     for m in await store.list("materials", order_id=order_id):
-        quotes = await store.list("quotes", material_id=m["id"])
+        quotes = [q for q in await store.list("quotes", material_id=m["id"]) if eligible(q)]
         relevant = [n for n in notes if n.get("material_canonical") in (None, m["canonical_name"])]
         history = await supplier_history(m["canonical_name"])
         ranking = await grok.rank_quotes(m, quotes, relevant, history) if quotes else []
+        ranking = [r for r in ranking if r["quote_id"] in {q["id"] for q in quotes}]
         top = next((r["quote_id"] for r in sorted(ranking, key=lambda r: r["rank"])), None)
         await store.update("materials", m["id"], {"ranking": ranking, "recommended_quote_id": top})
     await log("Master agent", "agent", "Comparison ready", order_id)
@@ -313,38 +343,41 @@ async def compare(order_id: str) -> None:
 # ------------------------------------------------------------ 5. pick and order
 
 async def place_orders(order_id: str, selections: list[dict], buyer: str) -> list[dict]:
+    materials = {m["id"]: m for m in await store.list("materials", order_id=order_id)}
+    if (not materials or len(selections) != len(materials)
+            or {s["material_id"] for s in selections} != set(materials)):
+        raise ValueError("Select exactly one quote per material on this order")
     pos = []
     for sel in selections:
+        m = materials[sel["material_id"]]
         q = await store.get("quotes", sel["quote_id"])
-        m = await store.get("materials", sel["material_id"])
-        if not q or not m or q["material_id"] != m["id"]:
-            raise ValueError(f"Quote {sel['quote_id']} does not belong to material {sel['material_id']}")
-        if q.get("can_supply") is False or q.get("unit_price_eur") is None:
-            raise ValueError(f"{q['supplier']} has no valid quote for {m['name']}")
-        await log(buyer, "human", f"Picked {q['supplier']} for {m['name']}", order_id)
-        po = {"id": new_id("po"), "order_id": order_id, "material_id": m["id"], "quote_id": q["id"],
-              "material_canonical": m["canonical_name"], "supplier": q["supplier"], "amount_eur": round((q["unit_price_eur"] or 0) * m["qty"], 2),
-              "status": "ordered"}
-        chain = await avalanche.create_order(po)
-        po.update(chain)
-        pos.append(await store.insert("purchase_orders", po))
-        await log("Order agent", "agent",
-                  f"Purchase order to {q['supplier']}, EUR {po['amount_eur']} locked in escrow", order_id)
-    await set_order_status(order_id, "ordered")
+        if not q or q["order_id"] != order_id or q["material_id"] != m["id"] or not eligible(q):
+            raise ValueError("Invalid or expired quotation")
+        pos.append({"id": new_id("po"), "order_id": order_id, "material_id": m["id"],
+                    "quote_id": q["id"], "material_canonical": m["canonical_name"],
+                    "supplier": q["supplier"], "amount_eur": q["total_price_eur"], "status": "ordered"})
+    if not settings.mock_chain:
+        raise ValueError("Live settlement is disabled")
+    for po in pos:
+        po.update(await avalanche.create_order(po))
+    if not await store.place(order_id, pos):
+        raise ValueError("Order already processed")
+    await log(buyer, "human", f"Created {len(pos)} simulated purchase orders", order_id)
     return pos
 
 
-async def advance_status(order_id: str, status: str, actor: str) -> None:
-    if status not in ("shipped", "delivered"):
-        raise ValueError("Only shipped or delivered can be set by hand")
-    for po in await store.list("purchase_orders", order_id=order_id):
-        tx = await avalanche.update_status(po.get("chain_order_id") or 0, status)
-        await store.update("purchase_orders", po["id"], {"status": status, "status_tx_hash": tx})
-    await log(actor, "human", f"Marked {status}", order_id)
-    await set_order_status(order_id, status)
-    if status == "delivered":
-        await log("Order agent", "agent", "Delivery confirmed, escrow released to suppliers", order_id)
-        await set_order_status(order_id, "paid")
+async def advance_status(order_id, po_id, status, actor):
+    expected = {"shipped": "ordered", "delivered": "shipped"}.get(status)
+    po = await store.get("purchase_orders", po_id)
+    order = await store.get("orders", order_id)
+    if (not settings.mock_chain or not expected or not po or po["order_id"] != order_id
+            or order["status"] not in ("ordered", "shipped") or po["status"] != expected
+            or po.get("chain_order_id") is None):
+        raise ValueError("Invalid purchase order transition")
+    tx = await avalanche.update_status(po["chain_order_id"], status)
+    if not await store.ship_or_receive(order_id, po_id, expected, status, tx):
+        raise ValueError("Purchase order changed")
+    await log(actor, "human", f"{po_id} marked {status} (simulation)", order_id)
 
 
 # ------------------------------------------------------------ team view

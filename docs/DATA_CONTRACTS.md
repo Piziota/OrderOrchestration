@@ -2,6 +2,14 @@
 
 The JSON shapes that move between agents, the database and the dashboard. Source of truth: `api/app/models.py`. TypeScript copy: `web/lib/types.ts`. Change all three together.
 
+## Buyer workflow
+
+Send `Authorization: Bearer <token>` on team endpoints. `GET /me` returns `buyer_id`. Creation runs planning and supplier search before returning `awaiting_approval`. `POST /orders/{id}/approve` accepts no body and moves the order through `sourcing`, `calling`, `comparing` and `awaiting_pick`. `POST /calls/tick` services the shared queue.
+
+Completed callbacks require explicit `can_supply` and at least one positive EUR amount for an affirmative response. Use JSON numbers or unambiguous EUR strings. Send `1500.00` instead of `"1,500"`. When both prices are provided, unit price times quantity must match the total rounded to cents. Only `completed`, `failed` and `no_answer` terminate jobs.
+
+Quotes store `mock_source` (boolean, null for legacy data). Comparison adds `eligible` at read time. Selection requires exactly one eligible quote for each material. For `POST /orders/{id}/status`, send `{"purchase_order_id":"po-…","status":"shipped"}` and later `delivered` for that same ID. The parent stays ordered while any PO is ordered and becomes paid only after every simulated delivery.
+
 ## Order (`orders` table)
 
 ```json
@@ -52,7 +60,7 @@ Omit `spec` or `suppliers` to keep them. `suppliers` replaces the whole list. On
  "status": "pending"}
 ```
 
-`status`: `pending` · `completed` · `no_answer` · `failed`. The `id` travels to Mazed as metadata and comes back as `call_id`.
+`started_at` is nullable until dispatch. `status`: `queued` · `pending` · `completed` · `no_answer` · `failed`. The `id` travels to Mazed as metadata and comes back as `call_id`.
 
 ## Call result (Mazed webhook, after `mazed.parse_webhook`)
 
@@ -109,3 +117,18 @@ Call result fields plus `id`, `order_id`, `material_id`, `material_canonical`, `
 ```
 
 Built from `purchase_orders` for one `material_canonical`. Material agents put these suppliers first; the compare step passes it to Grok.
+
+## Supplier directory
+
+GET /suppliers requires a buyer bearer token. It returns an array with id, name,
+phone, location, source_url, verification_status, origin, checked_at and materials
+(distinct canonical names). A supplier ID is derived from source mode, normalized
+company name and website host. Alternate domains and name variants may need review.
+A supplier_materials row stores supplier_id, material, destination, spec, product_url,
+evidence and seen_at. The contact source is separate from product evidence.
+
+Material plans include supplier_id, product_url, evidence and verification_status.
+The API preserves matching contacts during edits and labels additions manual.
+Only phone_matched entries or mock fixtures from the matching mode are reused
+for up to 30 days with matching material, spec and destination. The unconfirmed
+status never establishes supplier identity. The allowlist still governs all calls.

@@ -6,10 +6,14 @@ Docs:         http://localhost:8000/docs
 
 from __future__ import annotations
 
-from fastapi import FastAPI, HTTPException, Request
+import secrets
+from decimal import InvalidOperation
+
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from .agents import pipeline
+from . import directory
 from .config import settings
 from .integrations import avalanche, mazed
 from .models import NoteCreate, OrderCreate, PlanEdit, SelectionRequest, StatusUpdate
@@ -27,10 +31,38 @@ async def health():
             "store": type(store).__name__}
 
 
+async def identity(request: Request):
+    header = request.headers.get("authorization", "")
+    for entry in settings.buyer_tokens.split(","):
+        buyer, _, token = entry.strip().partition(":")
+        if buyer and len(token) >= 32 and secrets.compare_digest(header.encode(), f"Bearer {token}".encode()):
+            return buyer
+    raise HTTPException(401, "A configured buyer token is required")
+
+
+async def owner(order_id: str, buyer: str = Depends(identity)):
+    order = await store.get("orders", order_id)
+    if not order:
+        raise HTTPException(404, "Order not found")
+    if order["buyer_id"] != buyer:
+        raise HTTPException(403, "Only the assigned buyer may change this order")
+    return order
+
+
+team = APIRouter(dependencies=[Depends(identity)])
+
+
+@team.get("/me")
+async def me(buyer: str = Depends(identity)):
+    return {"buyer_id": buyer}
+
+
 # ------------------------------------------------------------ orders
 
-@app.post("/orders")
-async def create_order(body: OrderCreate):
+@team.post("/orders")
+async def create_order(body: OrderCreate, buyer: str = Depends(identity)):
+    if body.buyer_id != buyer:
+        raise HTTPException(403, "Create orders under your own buyer ID")
     order = {"id": pipeline.new_id("ord"), **body.model_dump(mode="json"),
              "status": "new", "created_at": now_iso()}
     await store.insert("orders", order)
@@ -43,8 +75,8 @@ async def create_order(body: OrderCreate):
     return await get_order(order["id"])
 
 
-@app.post("/orders/{order_id}/source")
-async def source_all(order_id: str):
+@team.post("/orders/{order_id}/source")
+async def source_all(order_id: str, assigned: dict = Depends(owner)):
     """Run every pending material agent in this one request (tests, scripts)."""
     if not await store.get("orders", order_id):
         raise HTTPException(404, "Order not found")
@@ -53,8 +85,8 @@ async def source_all(order_id: str):
     return await get_order(order_id)
 
 
-@app.post("/orders/{order_id}/materials/{material_id}/source")
-async def source_one(order_id: str, material_id: str):
+@team.post("/orders/{order_id}/materials/{material_id}/source")
+async def source_one(order_id: str, material_id: str, assigned: dict = Depends(owner)):
     """Run one material agent (the dashboard calls this once per material, in parallel)."""
     try:
         return await pipeline.source_material(order_id, material_id)
@@ -62,12 +94,52 @@ async def source_one(order_id: str, material_id: str):
         raise HTTPException(404, str(e)) from e
 
 
-@app.get("/orders")
+@team.get("/orders/{order_id}/plan")
+async def get_plan(order_id: str):
+    """What the buyer reviews before approving: spec, brief and suppliers per material."""
+    order = await store.get("orders", order_id)
+    if not order:
+        raise HTTPException(404, "Order not found")
+    return {"order_id": order_id, "status": order["status"],
+            "materials": [{k: m.get(k) for k in ("id", "name", "canonical_name", "qty", "unit",
+                                                  "needed_by", "spec", "search_brief", "suppliers")}
+                          for m in await store.list("materials", order_id=order_id)]}
+
+
+@team.put("/orders/{order_id}/plan")
+async def edit_plan(order_id: str, body: PlanEdit, assigned: dict = Depends(owner)):
+    if not await store.get("orders", order_id):
+        raise HTTPException(404, "Order not found")
+    try:
+        await pipeline.update_plan(order_id, [m.model_dump() for m in body.materials], assigned["buyer_id"])
+    except PermissionError as e:
+        raise HTTPException(409, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return await get_plan(order_id)
+
+
+@team.post("/orders/{order_id}/approve")
+async def approve(order_id: str, order: dict = Depends(owner)):
+    try:
+        await pipeline.approve(order, order["buyer_id"])
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return await get_order(order_id)
+
+
+@team.post("/calls/tick")
+async def tick():
+    await pipeline.service_calls()
+    return {"ok": True}
+
+
+@team.get("/orders")
 async def list_orders():
     return sorted(await store.list("orders"), key=lambda o: o["created_at"], reverse=True)
 
 
-@app.get("/orders/{order_id}")
+@team.get("/orders/{order_id}")
 async def get_order(order_id: str):
     order = await store.get("orders", order_id)
     if not order:
@@ -82,58 +154,23 @@ async def get_order(order_id: str):
             "calls": await store.list("call_jobs", order_id=order_id)}
 
 
-@app.get("/orders/{order_id}/plan")
-async def get_plan(order_id: str):
-    """What the buyer reviews before approving: spec, brief and suppliers per material."""
-    order = await store.get("orders", order_id)
-    if not order:
-        raise HTTPException(404, "Order not found")
-    return {"order_id": order_id, "status": order["status"],
-            "materials": [{k: m.get(k) for k in ("id", "name", "canonical_name", "qty", "unit",
-                                                  "needed_by", "spec", "search_brief", "suppliers")}
-                          for m in await store.list("materials", order_id=order_id)]}
-
-
-@app.put("/orders/{order_id}/plan")
-async def edit_plan(order_id: str, body: PlanEdit, buyer: str = "buyer"):
-    if not await store.get("orders", order_id):
-        raise HTTPException(404, "Order not found")
-    try:
-        await pipeline.update_plan(order_id, [m.model_dump() for m in body.materials], buyer)
-    except PermissionError as e:
-        raise HTTPException(409, str(e)) from e
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
-    return await get_plan(order_id)
-
-
-@app.post("/orders/{order_id}/approve")
-async def approve(order_id: str, buyer: str = "buyer"):
-    """Human approval gate: the only way supplier calls start."""
-    if not await store.get("orders", order_id):
-        raise HTTPException(404, "Order not found")
-    try:
-        await pipeline.approve(order_id, buyer)
-    except PermissionError as e:
-        raise HTTPException(409, str(e)) from e
-    return await get_order(order_id)
-
-
-@app.get("/orders/{order_id}/comparison")
+@team.get("/orders/{order_id}/comparison")
 async def get_comparison(order_id: str):
     if not await store.get("orders", order_id):
         raise HTTPException(404, "Order not found")
     out = []
     for m in await store.list("materials", order_id=order_id):
         out.append({"material_id": m["id"], "material_name": m["name"], "qty": m["qty"],
-                    "unit": m["unit"], "quotes": await store.list("quotes", material_id=m["id"]),
+                    "unit": m["unit"], "quotes": [
+                        {**q, "eligible": pipeline.eligible(q)}
+                        for q in await store.list("quotes", material_id=m["id"])],
                     "ranking": m.get("ranking") or [],
                     "recommended_quote_id": m.get("recommended_quote_id")})
     return {"order_id": order_id, "materials": out}
 
 
-@app.post("/orders/{order_id}/selections")
-async def select(order_id: str, body: SelectionRequest, buyer: str = "buyer"):
+@team.post("/orders/{order_id}/selections")
+async def select(order_id: str, body: SelectionRequest, assigned: dict = Depends(owner)):
     order = await store.get("orders", order_id)
     if not order:
         raise HTTPException(404, "Order not found")
@@ -141,15 +178,15 @@ async def select(order_id: str, body: SelectionRequest, buyer: str = "buyer"):
         raise HTTPException(409, f"Order is {order['status']}, not awaiting_pick")
     try:
         return await pipeline.place_orders(order_id, [s.model_dump() for s in body.selections],
-                                           buyer)
+                                           assigned["buyer_id"])
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 
 
-@app.post("/orders/{order_id}/status")
-async def set_status(order_id: str, body: StatusUpdate, actor: str = "supplier"):
+@team.post("/orders/{order_id}/status")
+async def set_status(order_id: str, body: StatusUpdate, order: dict = Depends(owner)):
     try:
-        await pipeline.advance_status(order_id, body.status.value, actor)
+        await pipeline.advance_status(order_id, body.purchase_order_id, body.status.value, order["buyer_id"])
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     return await get_order(order_id)
@@ -159,45 +196,61 @@ async def set_status(order_id: str, body: StatusUpdate, actor: str = "supplier")
 
 @app.post("/webhooks/mazed")
 async def mazed_webhook(request: Request):
-    if settings.mazed_webhook_secret:
-        # TODO(mazed-stream): switch to Mazed's real signature check if they sign payloads.
-        if request.headers.get("x-webhook-secret") != settings.mazed_webhook_secret:
-            raise HTTPException(401, "Bad webhook secret")
-    result = mazed.parse_webhook(await request.json())
-    if not result.get("call_id"):
-        raise HTTPException(400, "No call_id in payload")
-    await pipeline.handle_call_result(result)
+    secret = settings.mazed_webhook_secret
+    if not secret or not secrets.compare_digest(
+            request.headers.get("x-webhook-secret", "").encode(), secret.encode()):
+        raise HTTPException(401, "Bad webhook secret")
+    try:
+        result = mazed.parse_webhook(await request.json())
+        job = await store.get("call_jobs", result["call_id"])
+        if not job:
+            raise HTTPException(404, "Unknown call")
+        await pipeline.handle_call_result(result)
+    except (ValueError, TypeError, AttributeError, InvalidOperation) as exc:
+        raise HTTPException(422, "Invalid call result or ambiguous quotation") from exc
+    await pipeline.service_calls(job["order_id"])
     return {"ok": True}
 
 
 # ------------------------------------------------------------ team view
 
-@app.get("/team/board")
+@team.get("/suppliers")
+async def suppliers():
+    contacts = await store.list("suppliers", origin=directory.origin())
+    links = await store.list("supplier_materials")
+    by_id = {}
+    for link in links:
+        by_id.setdefault(link["supplier_id"], set()).add(link["material"])
+    return [{**c, "materials": sorted(by_id.get(c["id"], []))} for c in contacts]
+
+
+@team.get("/team/board")
 async def team_board():
     orders = await store.list("orders")
     return [{**b, "orders": [o for o in orders if o["buyer_id"] == b["id"]]}
             for b in await store.list("buyers")]
 
 
-@app.get("/overlaps")
+@team.get("/overlaps")
 async def overlaps():
     return await pipeline.refresh_overlaps()
 
 
-@app.post("/overlaps/{overlap_id}/combine")
-async def combine(overlap_id: str, actor: str = "buyer"):
+@team.post("/overlaps/{overlap_id}/combine")
+async def combine(overlap_id: str, actor: str = Depends(identity)):
     if not await store.get("overlap_alerts", overlap_id):
         raise HTTPException(404, "Overlap not found")
     return await pipeline.combine_overlap(overlap_id, actor)
 
 
-@app.get("/notes")
+@team.get("/notes")
 async def list_notes():
     return await store.list("notes")
 
 
-@app.post("/notes")
-async def add_note(body: NoteCreate):
+@team.post("/notes")
+async def add_note(body: NoteCreate, buyer: str = Depends(identity)):
+    body.author = buyer
     note = {"id": pipeline.new_id("note"), **body.model_dump(), "created_at": now_iso()}
     if note.get("material_canonical"):
         note["material_canonical"] = note["material_canonical"].strip().lower()
@@ -206,7 +259,10 @@ async def add_note(body: NoteCreate):
     return note
 
 
-@app.get("/activity")
+@team.get("/activity")
 async def activity(limit: int = 50):
     rows = await store.list("activity")
     return sorted(rows, key=lambda r: r["created_at"], reverse=True)[:limit]
+
+
+app.include_router(team)

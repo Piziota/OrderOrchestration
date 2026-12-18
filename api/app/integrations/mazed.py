@@ -30,6 +30,8 @@ Keep the safety check: never dial a number that is not in ALLOWED_CALL_NUMBERS.
 from __future__ import annotations
 
 import random
+import re
+from decimal import Decimal, ROUND_HALF_UP
 from datetime import date, timedelta
 
 import httpx
@@ -115,13 +117,46 @@ async def start_call(job: dict) -> dict | None:
     return None
 
 
-def _num(v):
-    if v in (None, ""):
+def _num(value):
+    """String prices with one ambiguous grouping separator need clarification."""
+    if value is None or value == "":
         return None
-    try:
-        return float(str(v).replace("€", "").replace("EUR", "").replace(",", "").strip())
-    except ValueError:
-        return None
+    if isinstance(value, str):
+        raw = value.strip().removeprefix("€").removesuffix("EUR").removesuffix("€").strip()
+        if re.fullmatch(r"[0-9]{1,3}(?:[.][0-9]{3})+,[0-9]{1,4}", raw):
+            raw = raw.replace(".", "")
+        elif re.fullmatch(r"[0-9]{1,3}(?:,[0-9]{3})+[.][0-9]{1,4}", raw):
+            raw = raw.replace(",", "")
+        elif not re.fullmatch(r"[0-9]+(?:[.,](?:[0-9]{1,2}|[0-9]{4}))?", raw):
+            raise ValueError("Invalid or ambiguous EUR amount")
+        value = raw.replace(",", ".")
+    if isinstance(value, bool):
+        raise ValueError("Invalid price")
+    if not isinstance(value, (str, int, float)):
+        raise ValueError("Invalid price type")
+    amount = Decimal(str(value))
+    if not amount.is_finite() or not 0 < amount < Decimal("1e12"):
+        raise ValueError("Invalid price")
+    return float(amount)
+
+
+def prices(unit, total, qty):
+    quantity = Decimal(str(qty))
+    cents = Decimal("0.01")
+    if unit is None and total is None:
+        return None, None
+    if total is not None:
+        total = Decimal(str(total))
+        if total != total.quantize(cents):
+            raise ValueError("Total must be in cents")
+    if unit is not None:
+        calculated = (Decimal(str(unit)) * quantity).quantize(cents, rounding=ROUND_HALF_UP)
+        if total is not None and total != calculated:
+            raise ValueError("Unit and total prices disagree")
+        total = calculated
+    if total <= 0:
+        raise ValueError("Invalid total")
+    return float(unit if unit is not None else total / quantity), float(total)
 
 
 def parse_webhook(payload: dict) -> dict:
@@ -132,15 +167,39 @@ def parse_webhook(payload: dict) -> dict:
     fields = data.get("extracted") or data.get("analysis") or data.get("variables") or data
     out = {
         "call_id": (data.get("metadata") or {}).get("call_id") or data.get("call_id"),
-        "status": data.get("status", "completed"),
+        "status": data.get("status"),
         **{k: fields.get(k) for k in RESULT_FIELDS},
     }
     out["transcript"] = out["transcript"] or data.get("transcript")
     out["summary"] = out["summary"] or data.get("summary")
+    if out["status"] not in ("completed", "no_answer", "failed"):
+        raise ValueError("Expected a terminal call status")
+    if not isinstance(out["call_id"], str) or not out["call_id"].strip():
+        raise ValueError("Missing call ID")
+    if out["status"] != "completed":
+        return out
+    if not isinstance(out["can_supply"], bool):
+        answer = str(out["can_supply"]).strip().lower()
+        if answer not in {"yes", "true", "y", "1", "no", "false", "n", "0"}:
+            raise ValueError("Supplier availability unclear")
+        out["can_supply"] = answer in {"yes", "true", "y", "1"}
+    if fields.get("currency", "EUR") not in ("EUR", "€"):
+        raise ValueError("Only EUR quotations are supported")
     for k in ("unit_price_eur", "total_price_eur"):
         out[k] = _num(out[k])
-    if isinstance(out["can_supply"], str):
-        out["can_supply"] = out["can_supply"].strip().lower() in {"yes", "true", "y", "1"}
+    if out["can_supply"] and out["unit_price_eur"] is None and out["total_price_eur"] is None:
+        raise ValueError("No price")
+    for k in ("delivery_date", "quote_valid_until"):
+        if out[k] is not None:
+            out[k] = date.fromisoformat(out[k]).isoformat()
+    if out["lead_time_days"] is not None:
+        if not re.fullmatch(r"[0-9]{1,5}", str(out["lead_time_days"])):
+            raise ValueError("Invalid lead time")
+        out["lead_time_days"] = int(out["lead_time_days"])
+    for k in RESULT_FIELDS:
+        if k not in {"can_supply", "lead_time_days", "unit_price_eur", "total_price_eur"}:
+            if out[k] is not None and not isinstance(out[k], str):
+                raise ValueError("Invalid text field")
     return out
 
 
@@ -161,7 +220,7 @@ def mock_result(job: dict) -> dict:
         "status": "completed",
         "can_supply": True,
         "unit_price_eur": unit,
-        "total_price_eur": round(unit * float(job["qty"]), 2),
+        "total_price_eur": prices(unit, None, job["qty"])[1],
         "delivery_date": (date.today() + timedelta(days=lead)).isoformat(),
         "lead_time_days": lead,
         "payment_terms": rng.choice(["Net 30", "50% advance, 50% 30 days after delivery",

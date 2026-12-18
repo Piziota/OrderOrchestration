@@ -47,6 +47,8 @@ Rules that follow from this flow:
 | `api/tests/test_flow.py` | Mock end-to-end tests | all |
 | `contracts/OrderEscrow.sol` | Escrow smart contract | avalanche |
 | `supabase/schema.sql` | Database tables | backend |
+| `mazed/mazed-calls.json` | Mazed canvas project (voice agent Sophie) | mazed |
+| `docs/MAZED.md` | How the Mazed agent reads and writes Supabase | mazed |
 | `web/` | Next.js dashboard | web |
 | `docs/` | Design, data contracts, setup, demo script | all |
 | `TASKS.md` | Task board: what to do next and who owns it | all |

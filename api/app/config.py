@@ -40,6 +40,9 @@ class Settings:
     avax_private_key: str = os.getenv("AVAX_PRIVATE_KEY", "")  # TEST WALLET ONLY
     escrow_contract_address: str = os.getenv("ESCROW_CONTRACT_ADDRESS", "")
 
+    # Comma separated buyer-id:opaque-token entries, server side only.
+    buyer_tokens: str = os.getenv("BUYER_TOKENS", "")
+
     # App
     public_api_url: str = os.getenv("PUBLIC_API_URL", "http://localhost:8000")
     web_origin: str = os.getenv("WEB_ORIGIN", "*")
