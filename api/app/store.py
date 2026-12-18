@@ -92,9 +92,9 @@ class SupabaseStore:
         return rows[0] if rows else None
 
     async def list(self, table: str, **filters: Any) -> list[dict]:
-        def q(v: Any) -> str:  # quote strings so names with commas or brackets work
-            return f'eq."{v}"' if isinstance(v, str) else f"eq.{v}"
-        params = {"select": "*", **{k: q(v) for k, v in filters.items()}}
+        # eq. takes the raw value (httpx URL-encodes it). Do not wrap in quotes:
+        # PostgREST would then match the quote characters too.
+        params = {"select": "*", **{k: f"eq.{v}" for k, v in filters.items()}}
         return await self._req("GET", table, params=params)
 
 
