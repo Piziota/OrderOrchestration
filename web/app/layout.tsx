@@ -1,10 +1,11 @@
 import "./globals.css";
+import { Access } from "@/components/Access";
 import Link from "next/link";
 import type { ReactNode } from "react";
 
 export const metadata = {
   title: "Order Agent",
-  description: "Grok plans, Mazed calls suppliers, Avalanche holds the payment.",
+  description: "Grok plans, Mazed calls suppliers, buyers compare quotes.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
@@ -18,7 +19,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             <Link href="/team">Team</Link>
           </nav>
         </header>
-        <main>{children}</main>
+        <main><Access>{children}</Access></main>
       </body>
     </html>
   );

@@ -18,6 +18,8 @@ from pydantic import BaseModel, Field
 class OrderStatus(str, Enum):
     new = "new"
     planning = "planning"
+    awaiting_approval = "awaiting_approval"
+    sourcing = "sourcing"
     calling = "calling"
     comparing = "comparing"
     awaiting_pick = "awaiting_pick"
@@ -28,6 +30,7 @@ class OrderStatus(str, Enum):
 
 
 class CallStatus(str, Enum):
+    queued = "queued"
     pending = "pending"
     completed = "completed"
     no_answer = "no_answer"
@@ -39,7 +42,7 @@ class CallStatus(str, Enum):
 class OrderCreate(BaseModel):
     customer: str = Field(examples=["BMW"])
     product: str = Field(examples=["500 bracket assemblies"])
-    quantity: float = Field(examples=[500])
+    quantity: float = Field(gt=0, allow_inf_nan=False, examples=[500])
     due_date: date
     buyer_id: str = Field(examples=["buyer-a"])
     location: str = Field(default="Vienna, Austria")
@@ -56,6 +59,7 @@ class SelectionRequest(BaseModel):
 
 
 class StatusUpdate(BaseModel):
+    purchase_order_id: str
     status: OrderStatus  # only shipped or delivered are accepted
 
 
@@ -101,7 +105,8 @@ class CallJob(BaseModel):
     qty: float
     unit: str
     needed_by: date
-    status: CallStatus = CallStatus.pending
+    status: CallStatus = CallStatus.queued
+    started_at: Optional[datetime] = None
 
 
 class CallResult(BaseModel):
@@ -129,7 +134,9 @@ class Quote(BaseModel):
     material_canonical: str
     supplier: str
     phone: str
-    can_supply: bool = True
+    can_supply: bool = False
+    mock_source: Optional[bool] = None
+    eligible: bool = False
     unit_price_eur: Optional[float]
     total_price_eur: Optional[float] = None
     delivery_date: Optional[date]

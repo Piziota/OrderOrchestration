@@ -5,10 +5,10 @@ Run:  cd api && pytest -q
 """
 
 import os
+import pytest
 
-os.environ.setdefault("MOCK_GROK", "true")
-os.environ.setdefault("MOCK_MAZED", "true")
-os.environ.setdefault("MOCK_CHAIN", "true")
+for switch in ("MOCK_GROK", "MOCK_MAZED", "MOCK_CHAIN"):
+    os.environ[switch] = "true"
 os.environ["SUPABASE_URL"] = ""
 
 from fastapi.testclient import TestClient  # noqa: E402
@@ -16,13 +16,35 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.main import app  # noqa: E402
 from app.store import store  # noqa: E402
 
-client = TestClient(app)
+from app.config import settings
+
+TOKEN = "a" * 40
+settings.buyer_tokens = f"buyer-a:{TOKEN},buyer-b:{'b' * 40}"
+client = TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"})
+
+
+@pytest.fixture(autouse=True)
+def stable_mock_quotes(monkeypatch):
+    # Stable supplier outcomes across runs, without making job IDs predictable.
+    from app.integrations import mazed
+    original = mazed.mock_result
+
+    def result(job):
+        sample = original({**job, "id": job["supplier"]["phone"]})
+        return {**sample, "call_id": job["id"]}
+
+    monkeypatch.setattr(mazed, "mock_result", result)
 
 
 def new_order(customer: str, buyer: str) -> dict:
-    r = client.post("/orders", json={"customer": customer, "product": "Bracket assemblies",
+    headers = {"Authorization": "Bearer " + buyer[-1] * 40}
+    r = client.post("/orders", headers=headers, json={"customer": customer, "product": "Bracket assemblies",
                                      "quantity": 500, "due_date": "2027-02-15",
                                      "buyer_id": buyer})
+    assert r.status_code == 200, r.text
+    draft = r.json()
+    assert draft["status"] == "awaiting_approval" and not draft["calls"]
+    r = client.post(f"/orders/{draft['id']}/approve", headers=headers)
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -44,8 +66,12 @@ def test_full_flow_order_to_paid():
     assert r.status_code == 200, r.text
     assert all(po["tx_hash"].startswith("0x") for po in r.json())
 
-    assert client.post(f"/orders/{order['id']}/status", json={"status": "shipped"}).status_code == 200
-    final = client.post(f"/orders/{order['id']}/status", json={"status": "delivered"}).json()
+    for index, po in enumerate(r.json()):
+        for status in ("shipped", "delivered"):
+            final = client.post(f"/orders/{order['id']}/status",
+                                json={"status": status, "purchase_order_id": po["id"]}).json()
+        if index < len(r.json()) - 1:
+            assert final["status"] != "paid"
     assert final["status"] == "paid"
 
 
@@ -137,7 +163,16 @@ def test_calls_carry_spec_and_respect_call_limit(monkeypatch):
     assert any(a.startswith("Listed 10 suppliers, calling the first 4") for a in feed)
 
 
-def test_cannot_supply_quotes_are_never_recommended_or_orderable():
+def test_cannot_supply_quotes_are_never_recommended_or_orderable(monkeypatch):
+    from app.integrations import mazed
+    original = mazed.mock_result
+
+    def refuse_first(job):
+        if job["supplier"]["phone"].endswith("0"):
+            return {"call_id": job["id"], "status": "completed", "can_supply": False}
+        return original(job)
+
+    monkeypatch.setattr(mazed, "mock_result", refuse_first)
     store.reset()
     order = new_order("BMW", "buyer-a")
     comp = client.get(f"/orders/{order['id']}/comparison").json()
@@ -154,8 +189,169 @@ def test_cannot_supply_quotes_are_never_recommended_or_orderable():
 def test_mazed_webhook_parsing_total_price_only():
     from app.integrations.mazed import parse_webhook
     res = parse_webhook({"data": {"metadata": {"call_id": "call-1"}, "status": "completed",
-                                  "extracted": {"can_supply": "yes", "total_price_eur": "1,500 EUR",
+                                  "extracted": {"can_supply": "yes", "total_price_eur": "1,500.00 EUR",
                                                 "lead_time_days": 15,
                                                 "payment_terms": "50% advance, 50% 30 days after delivery"}}})
     assert res["call_id"] == "call-1" and res["can_supply"] is True
     assert res["total_price_eur"] == 1500.0 and res["unit_price_eur"] is None
+
+
+@pytest.mark.parametrize("price,expected", [
+    ("2,50 EUR", 2.5), ("€1.250,50", 1250.5), ("1,250.50", 1250.5), (1.234, 1.234)
+])
+def test_local_prices(price, expected):
+    from app.integrations.mazed import _num
+    assert _num(price) == expected
+
+
+@pytest.mark.parametrize("price", ["1,500", "1.500", "1,23,4", -1, 0, "NaN", "6 USD"])
+def test_invalid_prices(price):
+    from app.integrations.mazed import _num
+    with pytest.raises(ValueError):
+        _num(price)
+
+
+def test_access_and_approval():
+    store.reset()
+    assert TestClient(app).get("/orders").status_code == 401
+    body = {"customer": "A", "product": "brackets", "quantity": 10,
+            "due_date": "2027-01-10", "buyer_id": "buyer-b"}
+    assert client.post("/orders", json=body).status_code == 403
+    body["buyer_id"] = "buyer-a"
+    draft = client.post("/orders", json=body).json()
+    path = "/orders/" + draft["id"]
+    other = {"Authorization": "Bearer " + "b" * 40}
+    assert client.post(path + "/approve", headers=other).status_code == 403
+    assert not store.tables["call_jobs"]
+    assert client.post(path + "/approve").status_code == 200
+    assert client.post(path + "/approve").status_code == 409
+    assert client.post(path + "/status", json={"purchase_order_id": "missing",
+                                               "status": "delivered"}).status_code == 400
+    assert client.get(path).json()["status"] == "awaiting_pick"
+
+
+def test_invalid_batch_cannot_create_partial_orders():
+    store.reset()
+    first = new_order("A", "buyer-a")
+    second = new_order("B", "buyer-a")
+    path = "/orders/" + first["id"]
+    picks = [{"material_id": m["id"], "quote_id": m["recommended_quote_id"]}
+             for m in first["materials"]]
+    for invalid in [[], picks[:-1], picks + picks[:1],
+                    picks[:-1] + [dict(picks[-1], quote_id=second["materials"][-1]["recommended_quote_id"])]]:
+        assert client.post(path + "/selections", json={"selections": invalid}).status_code == 400
+        assert not store.tables["purchase_orders"]
+    po = place_recommended(first["id"])[0]
+    assert client.post(path + "/selections", json={"selections": picks}).status_code == 409
+    body = {"purchase_order_id": po["id"], "status": "delivered"}
+    assert client.post(path + "/status", json=body).status_code == 400
+    body["status"] = "shipped"
+    assert client.post(path + "/status", json=body).status_code == 200
+    assert client.post(path + "/status", json=body).status_code == 400
+
+
+def test_webhook_queue_and_timeout(monkeypatch):
+    from app.integrations import mazed
+
+    async def accepted(job):
+        return None
+
+    store.reset()
+    monkeypatch.setattr(mazed, "start_call", accepted)
+    monkeypatch.setattr(settings, "max_calls_per_material", 1)
+    monkeypatch.setattr(settings, "mazed_max_concurrent_calls", 2)
+    order = new_order("A", "buyer-a")
+    jobs = store.tables["call_jobs"]
+    assert [j["status"] for j in jobs] == ["pending", "pending", "queued"]
+    url = "/webhooks/mazed"
+    headers = {"x-webhook-secret": "test-key"}
+    data = {"call_id": jobs[0]["id"], "status": "completed", "can_supply": True,
+            "unit_price_eur": "2,50 EUR"}
+    monkeypatch.setattr(settings, "mazed_webhook_secret", "")
+    assert client.post(url, json=data, headers=headers).status_code == 401
+    monkeypatch.setattr(settings, "mazed_webhook_secret", "test-key")
+    assert client.post(url, json=data).status_code == 401
+    for changes in [{"status": "ringing"}, {"can_supply": None}, {"total_price_eur": 999999}]:
+        assert client.post(url, json={**data, **changes}, headers=headers).status_code == 422
+    for _ in range(2):
+        assert client.post(url, json=data, headers=headers).status_code == 200
+    assert len(store.tables["quotes"]) == 1
+    assert [j["status"] for j in jobs] == ["completed", "pending", "pending"]
+    for job in jobs[1:]:
+        job["started_at"] = "2020-01-01T00:00:00+00:00"
+    assert client.post("/calls/tick").status_code == 200
+    assert jobs[1]["status"] == jobs[2]["status"] == "no_answer"
+    assert client.get("/orders/" + order["id"]).json()["status"] == "awaiting_pick"
+
+
+def test_expired_or_changed_requirements_are_not_reused():
+    store.reset()
+    new_order("A", "buyer-a")
+    for q in store.tables["quotes"]:
+        q["quote_valid_until"] = "2020-01-01"
+    assert len(new_order("B", "buyer-b")["calls"]) == 30
+    for m in store.tables["materials"]:
+        m["spec"] = "Different grade"
+    assert len(new_order("C", "buyer-b")["calls"]) == 30
+
+
+def test_expiration_blocks_selection_and_other_buyer_cannot_purchase():
+    store.reset()
+    order = new_order("A", "buyer-a")
+    path = "/orders/" + order["id"] + "/selections"
+    picks = [{"material_id": m["id"], "quote_id": m["recommended_quote_id"]}
+             for m in order["materials"]]
+    other = {"Authorization": "Bearer " + "b" * 40}
+    assert client.post(path, headers=other, json={"selections": picks}).status_code == 403
+    q = next(q for q in store.tables["quotes"] if q["id"] == picks[-1]["quote_id"])
+    q["quote_valid_until"] = "2020-01-01"
+    assert client.post(path, json={"selections": picks}).status_code == 400
+    assert not store.tables["purchase_orders"]
+
+
+def test_team_phone_guard(monkeypatch):
+    import asyncio
+    from app.integrations import mazed
+    monkeypatch.setattr(settings, "mock_mazed", False)
+    monkeypatch.setattr(settings, "allowed_call_numbers", [])
+    with pytest.raises(mazed.CallNotAllowed):
+        asyncio.run(mazed.start_call({"supplier": {"phone": "not-allowed"}}))
+
+
+def test_outgoing_mazed_request_uses_team_number_and_job_metadata(monkeypatch):
+    import asyncio
+    import httpx
+    from app.integrations import mazed
+
+    seen = {}
+
+    class FakeClient:
+        def __init__(self, timeout):
+            assert timeout > 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, url, headers, json):
+            seen.update(json)
+            assert url == "https://provider.invalid/calls"
+            assert headers["Authorization"] == "Bearer test"
+            return httpx.Response(202, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(mazed.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(settings, "mock_mazed", False)
+    monkeypatch.setattr(settings, "allowed_call_numbers", ["+12025550123"])
+    monkeypatch.setattr(settings, "mazed_api_key", "test")
+    monkeypatch.setattr(settings, "mazed_base_url", "https://provider.invalid")
+    monkeypatch.setattr(settings, "public_api_url", "https://demo.invalid")
+    job = {"id": "call-test", "supplier": {"name": "Demo", "phone": "+12025550123"},
+           "material_name": "steel", "spec": "DC01", "qty": 10, "unit": "kg",
+           "needed_by": "2027-02-01"}
+    assert asyncio.run(mazed.start_call(job)) is None
+    assert seen["to"] == "+12025550123"
+    assert seen["metadata"] == {"call_id": "call-test"}
+    assert seen["variables"]["spec"] == "DC01"
+    assert seen["webhook_url"] == "https://demo.invalid/webhooks/mazed"

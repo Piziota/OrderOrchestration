@@ -103,7 +103,7 @@ create table if not exists purchase_orders (
   status_tx_hash text
 );
 
-create table if not exists overlaps (
+create table if not exists "overlaps" (
   id text primary key,
   canonical_name text not null unique,
   order_ids jsonb not null,
@@ -130,5 +130,78 @@ insert into buyers (id, name) values
   ('buyer-c', 'Buyer C'), ('buyer-d', 'Buyer D')
 on conflict (id) do nothing;
 
--- Live updates for the team board and activity feed
-alter publication supabase_realtime add table orders, activity, overlaps;
+-- Mazed readiness migration. Existing installs can run from here to EOF.
+alter table quotes add column if not exists mock_source boolean;
+alter table call_jobs add column if not exists started_at timestamptz;
+update call_jobs set started_at=created_at where status='pending' and started_at is null;
+create unique index if not exists one_po_per_material on purchase_orders(order_id,material_id);
+
+-- Only the API service role can access procurement data and workflow RPCs.
+revoke all on buyers, orders, materials, call_jobs, quotes, notes, purchase_orders,
+    "overlaps", activity from anon, authenticated, public;
+
+create or replace function claim_call(capacity integer) returns jsonb language plpgsql as $$
+declare j call_jobs;
+begin
+  perform pg_advisory_xact_lock(426573);
+  if (select count(*) from call_jobs where status='pending') >= capacity then return null; end if;
+  update call_jobs set status='pending', started_at=now()
+    where id=(select c.id from call_jobs c join orders o on o.id=c.order_id
+              where c.status='queued' and o.status='calling'
+              order by c.created_at,c.id limit 1 for update of c skip locked)
+    returning * into j;
+  if not found then return null; end if;
+  return to_jsonb(j);
+end $$;
+
+create or replace function finish_call(job text, outcome text, offer jsonb)
+returns boolean language plpgsql as $$
+begin
+  update call_jobs set status=outcome where id=job and status='pending';
+  if not found then return false; end if;
+  if offer is not null then
+    insert into quotes select * from jsonb_populate_record(null::quotes,offer);
+  end if;
+  return true;
+end $$;
+
+create or replace function place_batch(oid text, items jsonb) returns boolean language plpgsql as $$
+begin
+  update orders set status='ordered' where id=oid and status='awaiting_pick';
+  if not found then return false; end if;
+  insert into purchase_orders select * from jsonb_populate_recordset(null::purchase_orders,items);
+  return true;
+end $$;
+
+create or replace function advance_po(oid text,pid text,expected text,target text,tx text)
+returns boolean language plpgsql as $$
+begin
+  perform 1 from orders where id=oid and status in ('ordered','shipped') for update;
+  if not found then return false; end if;
+  update purchase_orders set status=target,status_tx_hash=tx
+    where order_id=oid and id=pid and status=expected;
+  if not found then return false; end if;
+  update orders set status=(select case when bool_or(status='ordered') then 'ordered'
+    when bool_and(status='delivered') then 'paid' else 'shipped' end
+    from purchase_orders where order_id=oid) where id=oid;
+  return true;
+end $$;
+
+revoke execute on function claim_call(integer),finish_call(text,text,jsonb),
+  place_batch(text,jsonb),advance_po(text,text,text,text,text) from public,anon,authenticated;
+grant execute on function claim_call(integer),finish_call(text,text,jsonb),
+  place_batch(text,jsonb),advance_po(text,text,text,text,text) to service_role;
+
+-- Keep realtime opt-in on installations where the Supabase publication exists.
+do $$
+declare relation text;
+begin
+  if exists (select 1 from pg_publication where pubname='supabase_realtime') then
+    foreach relation in array array['orders','activity','overlaps'] loop
+      if not exists (select 1 from pg_publication_tables where pubname='supabase_realtime'
+                     and schemaname='public' and tablename=relation) then
+        execute format('alter publication supabase_realtime add table public.%I',relation);
+      end if;
+    end loop;
+  end if;
+end $$;

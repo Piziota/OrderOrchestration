@@ -7,7 +7,7 @@ import { api } from "@/lib/api";
 import type { Order } from "@/lib/types";
 import { StatusBadge } from "@/components/StatusBadge";
 
-const BUYERS = ["buyer-a", "buyer-b", "buyer-c", "buyer-d"];
+
 
 export default function OrdersPage() {
   const router = useRouter();
@@ -16,7 +16,7 @@ export default function OrdersPage() {
   const [error, setError] = useState("");
   const [form, setForm] = useState({
     customer: "BMW", product: "Bracket assemblies", quantity: "500",
-    due_date: "2027-02-15", buyer_id: "buyer-a", location: "Vienna, Austria",
+    due_date: "2027-02-15", buyer_id: sessionStorage.getItem("buyerId") ?? "", location: "Vienna, Austria",
   });
 
   useEffect(() => { api.listOrders().then(setOrders).catch((e) => setError(String(e))); }, []);
@@ -50,11 +50,9 @@ export default function OrdersPage() {
         <label>Due date</label><input type="date" value={form.due_date} onChange={set("due_date")} />
         <label>Location</label><input value={form.location} onChange={set("location")} />
         <label>Buyer</label>
-        <select value={form.buyer_id} onChange={set("buyer_id")}>
-          {BUYERS.map((b) => <option key={b}>{b}</option>)}
-        </select>
+        <input readOnly value={form.buyer_id} />
         <div style={{ marginTop: 16 }}>
-          <button disabled={busy}>{busy ? "Agents working…" : "Plan and source"}</button>
+          <button disabled={busy}>{busy ? "Agents working…" : "Draft material plan"}</button>
         </div>
         {error && <p className="error">{error}</p>}
       </form>

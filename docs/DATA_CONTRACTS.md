@@ -2,6 +2,14 @@
 
 The JSON shapes that move between agents, the database and the dashboard. Source of truth: `api/app/models.py`. TypeScript copy: `web/lib/types.ts`. Change all three together.
 
+## Buyer workflow
+
+Send `Authorization: Bearer <token>` on team endpoints. `GET /me` returns `buyer_id`. Creation returns `awaiting_approval`. `POST /orders/{id}/approve` accepts no body and moves the order through `sourcing`, `calling`, `comparing` and `awaiting_pick`. `POST /calls/tick` services the shared queue.
+
+Completed callbacks require explicit `can_supply` and at least one positive EUR amount for an affirmative response. Use JSON numbers or unambiguous EUR strings. Send `1500.00` instead of `"1,500"`. When both prices are provided, unit price times quantity must match the total rounded to cents. Only `completed`, `failed` and `no_answer` terminate jobs.
+
+Quotes store `mock_source` (boolean, null for legacy data). Comparison adds `eligible` at read time. Selection requires exactly one eligible quote for each material. For `POST /orders/{id}/status`, send `{"purchase_order_id":"po-…","status":"shipped"}` and later `delivered` for that same ID. The parent stays ordered while any PO is ordered and becomes paid only after every simulated delivery.
+
 ## Order (`orders` table)
 
 ```json
@@ -40,7 +48,7 @@ The JSON shapes that move between agents, the database and the dashboard. Source
  "status": "pending"}
 ```
 
-`status`: `pending` · `completed` · `no_answer` · `failed`. The `id` travels to Mazed as metadata and comes back as `call_id`.
+`started_at` is nullable until dispatch. `status`: `queued` · `pending` · `completed` · `no_answer` · `failed`. The `id` travels to Mazed as metadata and comes back as `call_id`.
 
 ## Call result (Mazed webhook, after `mazed.parse_webhook`)
 
