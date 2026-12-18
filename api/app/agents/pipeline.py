@@ -1,7 +1,10 @@
 """The agent pipeline: every step from order in to payment released.
 
-Order statuses move: new -> planning -> calling -> comparing -> awaiting_pick
--> ordered -> shipped -> delivered -> paid.
+Order statuses move: new -> planning -> sourcing -> awaiting_approval ->
+calling -> comparing -> awaiting_pick -> ordered -> shipped -> delivered -> paid.
+
+Nothing is called before a human approves the supplier lists (see AGENTS.md,
+"How the product's agents work together").
 
 Each step reads rows from the store, does its work, writes rows back and logs
 one activity line. See docs/SYSTEM_DESIGN.md, section "End-to-end flow".
@@ -28,10 +31,21 @@ async def set_order_status(order_id: str, status: str) -> None:
     await log("system", "agent", f"Order status: {status}", order_id)
 
 
-# ------------------------------------------------------------ 1. plan
+# ------------------------------------------------------------ 1. plan + 2. find suppliers
 
 async def run_order(order_id: str) -> None:
-    """Called right after POST /orders. Runs plan, overlap check, sourcing."""
+    """Called right after POST /orders. Master agent plans, material agents
+    find suppliers, then the order waits for a human at awaiting_approval.
+    Any agent error marks the order failed and puts the reason in the feed."""
+    try:
+        await _run_order(order_id)
+    except Exception as e:  # noqa: BLE001 - surface any agent failure to the buyer
+        print(f"run_order {order_id} failed: {e!r}")
+        await log("system", "agent", f"Failed: {str(e)[:300]}", order_id)
+        await set_order_status(order_id, "failed")
+
+
+async def _run_order(order_id: str) -> None:
     order = await store.get("orders", order_id)
     await set_order_status(order_id, "planning")
 
@@ -42,12 +56,64 @@ async def run_order(order_id: str) -> None:
                "canonical_name": m["canonical_name"].strip().lower(),
                "qty": float(m["qty"]), "unit": m["unit"], "needed_by": order["due_date"],
                "spec": m.get("spec"), "search_brief": m.get("search_brief"),
-               "ranking": None, "recommended_quote_id": None}
+               "suppliers": [], "ranking": None, "recommended_quote_id": None}
         materials.append(await store.insert("materials", row))
     await log("Master agent", "agent",
               f"Planned {len(materials)} materials, one sourcing agent each", order_id)
 
+    await refresh_overlaps()
+
+    await set_order_status(order_id, "sourcing")
+    await asyncio.gather(*(find_material_suppliers(order, m) for m in materials))
     await set_order_status(order_id, "awaiting_approval")
+
+
+async def find_material_suppliers(order: dict, material: dict) -> list[dict]:
+    """One material agent. Known suppliers from our order history come first,
+    then Grok searches the web for new ones. Saves the list on the material
+    for the buyer to review; does NOT call anyone."""
+    agent = f"Material agent ({material['name']})"
+    n = settings.suppliers_per_material
+
+    history = await supplier_history(material["canonical_name"])
+    known = [{"name": h["supplier"], "phone": h["phone"], "location": "",
+              "source_url": None, "previous_orders": h["orders"]}
+             for h in sorted(history.values(), key=lambda h: -h["orders"])][:n]
+    if known:
+        await log(agent, "agent",
+                  f"History: ordered {material['canonical_name']} before from "
+                  + ", ".join(f"{k['name']} ({k['previous_orders']}x)" for k in known), order["id"])
+
+    new = await grok.find_suppliers(material, order["location"], known, max(1, n - len(known)))
+    await log(agent, "agent", f"Found {len(new)} new suppliers", order["id"])
+    suppliers = known + [{**s, "previous_orders": 0} for s in new]
+    missing = sum(1 for s in suppliers if not s.get("phone"))
+    if missing:
+        await log(agent, "agent", f"{missing} suppliers have no phone number", order["id"])
+    await store.update("materials", material["id"], {"suppliers": suppliers})
+    return suppliers
+
+
+# ------------------------------------------------------------ 3. human approval
+
+async def update_plan(order_id: str, edits: list[dict], actor: str) -> None:
+    """Buyer edits before approval: spec and the supplier list (its order is the call order)."""
+    order = await store.get("orders", order_id)
+    if order["status"] != "awaiting_approval":
+        raise PermissionError(f"Order is {order['status']}, not awaiting_approval")
+    for e in edits:
+        m = await store.get("materials", e["material_id"])
+        if not m or m["order_id"] != order_id:
+            raise ValueError(f"Material {e['material_id']} is not part of this order")
+        fields = {}
+        if e.get("spec") is not None and e["spec"] != m.get("spec"):
+            fields["spec"] = e["spec"]
+        if e.get("suppliers") is not None:
+            fields["suppliers"] = [{"previous_orders": 0, "location": "", "source_url": None, **s}
+                                   for s in e["suppliers"]]
+        if fields:
+            await store.update("materials", m["id"], fields)
+            await log(actor, "human", f"Edited {', '.join(fields)} for {m['name']}", order_id)
 
 
 async def approve(order, actor):
@@ -64,33 +130,21 @@ async def approve(order, actor):
         and settings.public_api_url.startswith("https://")
     ):
         raise ValueError("Configure Mazed, HTTPS, webhook secret and team phones first")
-    if not await store.transition("orders", order_id, "awaiting_approval", status="sourcing"):
+    if not await store.transition("orders", order_id, "awaiting_approval", status="sourcing",
+                                  approved_by=actor, approved_at=now_iso()):
         raise ValueError("Plan is not awaiting approval")
     await log(actor, "human", "Approved material plan", order_id)
     await refresh_overlaps()
-    await asyncio.gather(*(prepare_material(order, m) for m in materials))
+    for material in materials:
+        await prepare_calls(order, material)
     await set_order_status(order_id, "calling")
     await service_calls(order_id)
 
 
-async def prepare_material(order: dict, material: dict) -> list[dict]:
-    """One material agent. Known suppliers from our order history come first,
-    then Grok searches the web for new ones to fill the list."""
+async def prepare_calls(order: dict, material: dict) -> list[dict]:
+    """Call jobs for the approved suppliers, in the approved order."""
     agent = f"Material agent ({material['name']})"
-    n = settings.suppliers_per_material
-
-    history = await supplier_history(material["canonical_name"])
-    known = [{"name": h["supplier"], "phone": h["phone"], "location": "",
-              "source_url": None, "previous_orders": h["orders"]}
-             for h in sorted(history.values(), key=lambda h: -h["orders"])][:n]
-    if known:
-        await log(agent, "agent",
-                  f"History: ordered {material['canonical_name']} before from "
-                  + ", ".join(f"{k['name']} ({k['previous_orders']}x)" for k in known), order["id"])
-
-    new = await grok.find_suppliers(material, order["location"], known, max(1, n - len(known)))
-    await log(agent, "agent", f"Found {len(new)} new suppliers", order["id"])
-    suppliers = known + [{**s, "previous_orders": 0} for s in new]
+    suppliers = [s for s in (material.get("suppliers") or []) if s.get("phone")]
     to_call = suppliers[:settings.max_calls_per_material]
     if len(to_call) < len(suppliers):
         await log(agent, "agent", f"Listed {len(suppliers)} suppliers, calling the first {len(to_call)}",
@@ -168,14 +222,7 @@ async def service_calls(order_id=None):
             check.add(job["order_id"])
     while job := await store.claim_call(settings.mazed_max_concurrent_calls):
         check.add(job["order_id"])
-        await log("Mazed", "agent", f"Calling {job['supplier']['name']} about {job['material_name']}",
-                  job["order_id"])
-        try:
-            result = await mazed.start_call(job)
-        except Exception:
-            result = {"call_id": job["id"], "status": "failed"}
-        if result is not None:
-            await handle_call_result(result)
+        await dispatch_call(job)
     for oid in check:
         jobs = await store.list("call_jobs", order_id=oid)
         if not any(j["status"] in ("queued", "pending") for j in jobs):
@@ -185,6 +232,20 @@ async def service_calls(order_id=None):
                 except Exception:
                     await store.transition("orders", oid, "comparing", status="calling")
                     raise
+
+
+async def dispatch_call(job):
+    order = await store.get("orders", job["order_id"])
+    if not order or order["status"] != "calling" or not order.get("approved_by"):
+        raise PermissionError("Order not approved, refusing to call")
+    await log("Mazed", "agent", f"Calling {job['supplier']['name']} about {job['material_name']}",
+              job["order_id"])
+    try:
+        result = await mazed.start_call(job)
+    except Exception:
+        result = {"call_id": job["id"], "status": "failed"}
+    if result is not None:
+        await handle_call_result(result)
 
 
 async def handle_call_result(result: dict) -> None:
@@ -270,7 +331,7 @@ async def advance_status(order_id, po_id, status, actor):
 
 # ------------------------------------------------------------ team view
 
-OPEN = {"sourcing", "calling", "comparing", "awaiting_pick"}
+OPEN = {"new", "planning", "sourcing", "awaiting_approval", "calling", "comparing", "awaiting_pick"}
 
 
 async def refresh_overlaps() -> list[dict]:
@@ -281,7 +342,7 @@ async def refresh_overlaps() -> list[dict]:
         if m["order_id"] in orders:
             groups.setdefault(m["canonical_name"], []).append(m)
 
-    existing = {o["canonical_name"]: o for o in await store.list("overlaps")}
+    existing = {o["canonical_name"]: o for o in await store.list("overlap_alerts")}
     result = []
     for name, mats in groups.items():
         order_ids = sorted({m["order_id"] for m in mats})
@@ -291,9 +352,9 @@ async def refresh_overlaps() -> list[dict]:
                "buyer_ids": sorted({orders[i]["buyer_id"] for i in order_ids}),
                "total_qty": round(sum(m["qty"] for m in mats), 2), "unit": mats[0]["unit"]}
         if name in existing:
-            row = await store.update("overlaps", existing[name]["id"], row)
+            row = await store.update("overlap_alerts", existing[name]["id"], row)
         else:
-            row = await store.insert("overlaps", {"id": new_id("ovl"), "combined": False, **row})
+            row = await store.insert("overlap_alerts", {"id": new_id("ovl"), "combined": False, **row})
             await log("Overlap check", "agent",
                       f"{len(order_ids)} orders need {name} ({row['total_qty']} {row['unit']})")
         result.append(row)
@@ -303,7 +364,7 @@ async def refresh_overlaps() -> list[dict]:
 async def combine_overlap(overlap_id: str, actor: str) -> dict:
     """TODO(grok-stream): ask the best supplier for one quote on the total quantity.
     For now this marks the overlap as combined and logs it."""
-    ovl = await store.update("overlaps", overlap_id, {"combined": True})
+    ovl = await store.update("overlap_alerts", overlap_id, {"combined": True})
     await log(actor, "human",
               f"Combined {ovl['canonical_name']} across {len(ovl['order_ids'])} orders "
               f"({ovl['total_qty']} {ovl['unit']})")

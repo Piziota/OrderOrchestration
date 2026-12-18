@@ -1,6 +1,6 @@
 // Thin client for the FastAPI backend. Base URL from NEXT_PUBLIC_API_URL.
 import type {
-  Activity, Buyer, MaterialComparison, Note, Order, Overlap, PurchaseOrder,
+  Activity, Buyer, MaterialComparison, Note, Order, Overlap, Plan, PurchaseOrder, Supplier,
 } from "./types";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -17,7 +17,6 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   me: () => call<{buyer_id: string}>("/me"),
-  approve: (id: string) => call<Order>('/orders/' + id + '/approve', { method: "POST" }),
   tick: () => call("/calls/tick", { method: "POST" }),
   listOrders: () => call<Order[]>("/orders"),
   getOrder: (id: string) => call<Order>(`/orders/${id}`),
@@ -25,6 +24,14 @@ export const api = {
     customer: string; product: string; quantity: number; due_date: string;
     buyer_id: string; location?: string;
   }) => call<Order>("/orders", { method: "POST", body: JSON.stringify(body) }),
+  plan: (id: string) => call<Plan>(`/orders/${id}/plan`),
+  editPlan: (id: string, buyer: string,
+    materials: { material_id: string; spec?: string; suppliers?: Supplier[] }[]) =>
+    call<Plan>(`/orders/${id}/plan?buyer=${encodeURIComponent(buyer)}`, {
+      method: "PUT", body: JSON.stringify({ materials }),
+    }),
+  approve: (id: string, buyer: string) =>
+    call<Order>(`/orders/${id}/approve?buyer=${encodeURIComponent(buyer)}`, { method: "POST" }),
   comparison: (id: string) =>
     call<{ order_id: string; materials: MaterialComparison[] }>(`/orders/${id}/comparison`),
   select: (id: string, buyer: string, selections: { material_id: string; quote_id: string }[]) =>

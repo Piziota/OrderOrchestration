@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .agents import pipeline
 from .config import settings
 from .integrations import avalanche, mazed
-from .models import NoteCreate, OrderCreate, SelectionRequest, StatusUpdate
+from .models import NoteCreate, OrderCreate, PlanEdit, SelectionRequest, StatusUpdate
 from .store import log, now_iso, store
 
 app = FastAPI(title="Order Agent API", version="0.1.0")
@@ -68,6 +68,31 @@ async def create_order(body: OrderCreate, buyer: str = Depends(identity)):
     await log(body.buyer_id, "human", f"Created order: {body.customer}, {body.product}", order["id"])
     await pipeline.run_order(order["id"])
     return await get_order(order["id"])
+
+
+@team.get("/orders/{order_id}/plan")
+async def get_plan(order_id: str):
+    """What the buyer reviews before approving: spec, brief and suppliers per material."""
+    order = await store.get("orders", order_id)
+    if not order:
+        raise HTTPException(404, "Order not found")
+    return {"order_id": order_id, "status": order["status"],
+            "materials": [{k: m.get(k) for k in ("id", "name", "canonical_name", "qty", "unit",
+                                                  "needed_by", "spec", "search_brief", "suppliers")}
+                          for m in await store.list("materials", order_id=order_id)]}
+
+
+@team.put("/orders/{order_id}/plan")
+async def edit_plan(order_id: str, body: PlanEdit, assigned: dict = Depends(owner)):
+    if not await store.get("orders", order_id):
+        raise HTTPException(404, "Order not found")
+    try:
+        await pipeline.update_plan(order_id, [m.model_dump() for m in body.materials], assigned["buyer_id"])
+    except PermissionError as e:
+        raise HTTPException(409, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return await get_plan(order_id)
 
 
 @team.post("/orders/{order_id}/approve")
@@ -179,7 +204,7 @@ async def overlaps():
 
 @team.post("/overlaps/{overlap_id}/combine")
 async def combine(overlap_id: str, actor: str = Depends(identity)):
-    if not await store.get("overlaps", overlap_id):
+    if not await store.get("overlap_alerts", overlap_id):
         raise HTTPException(404, "Overlap not found")
     return await pipeline.combine_overlap(overlap_id, actor)
 

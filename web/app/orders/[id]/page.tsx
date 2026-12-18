@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import type { MaterialComparison, Order } from "@/lib/types";
 import { StatusBadge } from "@/components/StatusBadge";
+import { ApprovalPanel } from "@/components/ApprovalPanel";
 
 export default function OrderPage() {
   const { id } = useParams<{ id: string }>();
@@ -60,19 +61,8 @@ export default function OrderPage() {
       <div className="row"><h1>{order.customer}: {order.product}</h1><StatusBadge status={order.status} /></div>
       <p className="muted">{order.quantity} units, due {order.due_date}, buyer {order.buyer_id}</p>
 
-      {order.status === "awaiting_approval" && <div className="card">
-        <h2>Review the proposed materials</h2>
-        <p>Check quantities, units and specifications against your bill of materials. No calls have started.</p>
-        <ul>{order.materials?.map(m => <li key={m.id}>
-          <strong>{m.name} · {m.qty} {m.unit}</strong> — {m.spec || "Specification missing"}
-        </li>)}</ul>
-        {mine && <button disabled={busy} onClick={async () => {
-          setBusy(true); setError("");
-          try { await api.approve(id); await load(); }
-          catch (e) { setError(String(e)); }
-          finally { setBusy(false); }
-        }}>Approve materials and start sourcing</button>}
-      </div>}
+      {mine && order.status === "awaiting_approval" &&
+        <ApprovalPanel orderId={order.id} buyer={order.buyer_id} onApproved={load} />}
       {!mine && <p className="muted">Only the assigned buyer can make changes.</p>}
       {order.calls && order.calls.length > 0 && (
         <p className="muted">

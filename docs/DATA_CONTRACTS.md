@@ -4,7 +4,7 @@ The JSON shapes that move between agents, the database and the dashboard. Source
 
 ## Buyer workflow
 
-Send `Authorization: Bearer <token>` on team endpoints. `GET /me` returns `buyer_id`. Creation returns `awaiting_approval`. `POST /orders/{id}/approve` accepts no body and moves the order through `sourcing`, `calling`, `comparing` and `awaiting_pick`. `POST /calls/tick` services the shared queue.
+Send `Authorization: Bearer <token>` on team endpoints. `GET /me` returns `buyer_id`. Creation runs planning and supplier search before returning `awaiting_approval`. `POST /orders/{id}/approve` accepts no body and moves the order through `sourcing`, `calling`, `comparing` and `awaiting_pick`. `POST /calls/tick` services the shared queue.
 
 Completed callbacks require explicit `can_supply` and at least one positive EUR amount for an affirmative response. Use JSON numbers or unambiguous EUR strings. Send `1500.00` instead of `"1,500"`. When both prices are provided, unit price times quantity must match the total rounded to cents. Only `completed`, `failed` and `no_answer` terminate jobs.
 
@@ -15,7 +15,8 @@ Quotes store `mock_source` (boolean, null for legacy data). Comparison adds `eli
 ```json
 {"id": "ord-1a2b3c4d", "customer": "BMW", "product": "Bracket assemblies", "quantity": 500,
  "due_date": "2027-02-15", "buyer_id": "buyer-a", "location": "Vienna, Austria",
- "status": "awaiting_pick", "created_at": "2026-12-18T14:00:00Z"}
+ "status": "awaiting_pick", "approved_by": "buyer-a", "approved_at": "2026-12-18T14:01:00Z",
+ "created_at": "2026-12-18T14:00:00Z"}
 ```
 
 ## Material (master agent output, `materials` table)
@@ -25,11 +26,22 @@ Quotes store `mock_source` (boolean, null for legacy data). Comparison adds `eli
  "qty": 3500, "unit": "kg", "needed_by": "2027-02-15",
  "spec": "Cold-rolled DC01, 2 mm thick, tolerance +/-0.1 mm",
  "search_brief": "Steel service centre with cold-rolled DC01 sheet 2 mm, cut to size",
+ "suppliers": [{"name": "Donau Metall GmbH", "phone": "+43…", "location": "Vienna",
+                "source_url": "https://…", "previous_orders": 1}],
  "ranking": [{"quote_id": "q-…", "rank": 1, "reason": "Cheapest, 7 days lead time"}],
  "recommended_quote_id": "q-…"}
 ```
 
-`canonical_name` is lowercase and generic. Overlap checks, quote reuse and supplier history match on it. `search_brief` is the master agent's instruction to the material agent: what kind of supplier to look for.
+`suppliers` is the material agent's list; the buyer may edit it before approval, and its order is the call order. `canonical_name` is lowercase and generic. Overlap checks, quote reuse and supplier history match on it. `search_brief` is the master agent's instruction to the material agent: what kind of supplier to look for.
+
+## Plan edit (buyer, `PUT /orders/{id}/plan`)
+
+```json
+{"materials": [{"material_id": "mat-…", "spec": "DC04, 2 mm",
+                "suppliers": [{"name": "Donau Metall GmbH", "phone": "+43…"}]}]}
+```
+
+Omit `spec` or `suppliers` to keep them. `suppliers` replaces the whole list. Only allowed while the order is `awaiting_approval`.
 
 ## Supplier (material agent output)
 
@@ -76,7 +88,7 @@ Call result fields plus `id`, `order_id`, `material_id`, `material_canonical`, `
  "chain_order_id": 7, "status": "ordered"}
 ```
 
-## Overlap (`overlaps` table)
+## Overlap (`overlap_alerts` table)
 
 ```json
 {"id": "ovl-…", "canonical_name": "steel sheet 2mm", "order_ids": ["ord-1", "ord-2"],

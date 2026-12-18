@@ -2,7 +2,7 @@
 
 export type OrderStatus =
   | "new" | "planning" | "awaiting_approval" | "sourcing" | "calling" | "comparing" | "awaiting_pick"
-  | "ordered" | "shipped" | "delivered" | "paid";
+  | "ordered" | "shipped" | "delivered" | "paid" | "failed";
 
 export interface Material {
   id: string;
@@ -80,6 +80,8 @@ export interface Order {
   location: string;
   status: OrderStatus;
   created_at: string;
+  approved_by?: string | null;
+  approved_at?: string | null;
   materials?: Material[];
   purchase_orders?: PurchaseOrder[];
   calls?: CallJob[];
@@ -114,3 +116,25 @@ export interface Activity {
   action: string;
   created_at: string;
 }
+
+export interface Supplier {
+  name: string;
+  phone: string;
+  location?: string;
+  source_url?: string | null;
+  previous_orders?: number;
+}
+
+export interface PlanMaterial {
+  id: string;
+  name: string;
+  canonical_name: string;
+  qty: number;
+  unit: string;
+  needed_by: string;
+  spec: string | null;
+  search_brief: string | null;
+  suppliers: Supplier[];
+}
+
+export interface Plan { order_id: string; status: OrderStatus; materials: PlanMaterial[] }

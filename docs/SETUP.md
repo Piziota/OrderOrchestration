@@ -69,4 +69,4 @@ Both Vercel projects (`order-orchestration-web`, `order-orchestration-api`) auto
 
 ## Long requests
 
-Planning runs inside order creation. Supplier search runs inside approval. Ensure the hosting request duration accommodates these operations. There is no background retry of interrupted planning or sourcing yet.
+Planning and supplier search run inside order creation. Approval queues calls in the reviewed order. Ensure the hosting request duration accommodates these operations. There is no background retry of interrupted planning or sourcing yet.
