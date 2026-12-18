@@ -2,7 +2,7 @@
 
 export type OrderStatus =
   | "new" | "planning" | "sourcing" | "awaiting_approval" | "calling" | "comparing" | "awaiting_pick"
-  | "ordered" | "shipped" | "delivered" | "paid";
+  | "ordered" | "shipped" | "delivered" | "paid" | "failed";
 
 export interface Material {
   id: string;

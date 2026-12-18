@@ -215,3 +215,19 @@ def test_dispatch_refuses_unapproved_order():
            "material_name": "Steel"}
     with pytest.raises(PermissionError):
         asyncio.run(pipeline.dispatch_call(job, asyncio.Semaphore(1)))
+
+
+def test_agent_failure_marks_order_failed(monkeypatch):
+    from app.integrations import grok
+
+    async def boom(order):
+        raise grok.GrokError("Grok API 400: model not found")
+
+    store.reset()
+    monkeypatch.setattr(grok, "plan_materials", boom)
+    r = client.post("/orders", json={"customer": "X", "product": "Y", "quantity": 1,
+                                     "due_date": "2027-01-01", "buyer_id": "buyer-a"})
+    assert r.status_code == 200
+    assert r.json()["status"] == "failed"
+    feed = client.get("/activity?limit=50").json()
+    assert any("model not found" in a["action"] for a in feed)

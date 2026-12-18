@@ -27,6 +27,7 @@ class OrderStatus(str, Enum):
     shipped = "shipped"
     delivered = "delivered"
     paid = "paid"
+    failed = "failed"
 
 
 class CallStatus(str, Enum):
