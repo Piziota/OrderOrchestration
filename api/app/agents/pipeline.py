@@ -1,0 +1,228 @@
+"""The agent pipeline: every step from order in to payment released.
+
+Order statuses move: new -> planning -> calling -> comparing -> awaiting_pick
+-> ordered -> shipped -> delivered -> paid.
+
+Each step reads rows from the store, does its work, writes rows back and logs
+one activity line. See docs/SYSTEM_DESIGN.md, section "End-to-end flow".
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from ..config import settings
+from ..integrations import avalanche, grok, mazed
+from ..store import log, now_iso, store
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+async def set_order_status(order_id: str, status: str) -> None:
+    await store.update("orders", order_id, {"status": status})
+    await log("system", "agent", f"Order status: {status}", order_id)
+
+
+# ------------------------------------------------------------ 1. plan
+
+async def run_order(order_id: str) -> None:
+    """Called right after POST /orders. Runs plan, overlap check, sourcing."""
+    order = await store.get("orders", order_id)
+    await set_order_status(order_id, "planning")
+
+    planned = await grok.plan_materials(order)
+    materials = []
+    for m in planned:
+        row = {"id": new_id("mat"), "order_id": order_id, "name": m["name"],
+               "canonical_name": m["canonical_name"].strip().lower(),
+               "qty": float(m["qty"]), "unit": m["unit"], "needed_by": order["due_date"],
+               "ranking": None, "recommended_quote_id": None}
+        materials.append(await store.insert("materials", row))
+    await log("Master agent", "agent", f"Planned {len(materials)} materials", order_id)
+
+    await refresh_overlaps()
+
+    await set_order_status(order_id, "calling")
+    # 2. one material agent per material, in parallel. Jobs are created before
+    # any call starts so "all calls finished" is never true too early.
+    job_lists = await asyncio.gather(*(prepare_material(order, m) for m in materials))
+    jobs = [j for jl in job_lists for j in jl]
+    if not jobs:
+        await compare(order_id)
+        return
+    await asyncio.gather(*(dispatch_call(j) for j in jobs))
+
+
+# ------------------------------------------------------------ 2. material agents
+
+async def prepare_material(order: dict, material: dict) -> list[dict]:
+    agent = f"Material agent ({material['name']})"
+    suppliers = await grok.find_suppliers(material, order["location"])
+    await log(agent, "agent", f"Found {len(suppliers)} suppliers", order["id"])
+
+    jobs = []
+    for i, s in enumerate(suppliers):
+        # Safety: in real-call mode a teammate's phone stands in for each supplier.
+        if not settings.mock_mazed and settings.allowed_call_numbers:
+            s = {**s, "phone": settings.allowed_call_numbers[i % len(settings.allowed_call_numbers)]}
+
+        reused = await find_fresh_quote(material["canonical_name"], s["name"])
+        if reused:
+            await store.insert("quotes", {**reused, "id": new_id("q"), "order_id": order["id"],
+                                          "material_id": material["id"], "reused": True})
+            await log(agent, "agent", f"Reused quote from {s['name']}", order["id"])
+            continue
+
+        job = {"id": new_id("call"), "order_id": order["id"], "material_id": material["id"],
+               "supplier": s, "material_name": material["name"], "qty": material["qty"],
+               "unit": material["unit"], "needed_by": material["needed_by"],
+               "status": "pending", "created_at": now_iso()}
+        jobs.append(await store.insert("call_jobs", job))
+    return jobs
+
+
+async def find_fresh_quote(canonical: str, supplier: str) -> dict | None:
+    cutoff = datetime.now(timezone.utc) - timedelta(days=settings.quote_reuse_days)
+    for q in await store.list("quotes", material_canonical=canonical, supplier=supplier):
+        if q.get("unit_price_eur") is not None and datetime.fromisoformat(q["quoted_at"]) >= cutoff:
+            return q
+    return None
+
+
+async def dispatch_call(job: dict) -> None:
+    await log("Mazed", "agent", f"Calling {job['supplier']['name']} about {job['material_name']}",
+              job["order_id"])
+    try:
+        result = await mazed.start_call(job)
+    except Exception as e:  # noqa: BLE001 - any failure marks the call failed
+        result = {"call_id": job["id"], "status": "failed", "summary": str(e)}
+    if result is not None:  # mock mode or immediate failure
+        await handle_call_result(result)
+
+
+# ------------------------------------------------------------ 3. call results
+
+async def handle_call_result(result: dict) -> None:
+    """Shared by the mock and POST /webhooks/mazed."""
+    job = await store.get("call_jobs", result["call_id"])
+    if job is None or job["status"] != "pending":
+        return  # unknown or duplicate webhook
+    await store.update("call_jobs", job["id"], {"status": result["status"]})
+
+    if result["status"] == "completed":
+        material = await store.get("materials", job["material_id"])
+        await store.insert("quotes", {
+            "id": new_id("q"), "order_id": job["order_id"], "material_id": job["material_id"],
+            "material_canonical": material["canonical_name"],
+            "supplier": job["supplier"]["name"], "phone": job["supplier"]["phone"],
+            **{k: result.get(k) for k in ["unit_price_eur", "delivery_date", "lead_time_days",
+                                          "payment_terms", "min_order_qty", "summary"]},
+            "quoted_at": now_iso(), "reused": False,
+        })
+        await log("Mazed", "agent",
+                  f"{job['supplier']['name']} quoted EUR {result.get('unit_price_eur')}/{job['unit']}",
+                  job["order_id"])
+    else:
+        await log("Mazed", "agent", f"{job['supplier']['name']}: {result['status']}", job["order_id"])
+
+    pending = [j for j in await store.list("call_jobs", order_id=job["order_id"])
+               if j["status"] == "pending"]
+    order = await store.get("orders", job["order_id"])
+    if not pending and order["status"] == "calling":
+        await compare(job["order_id"])
+
+
+# ------------------------------------------------------------ 4. compare
+
+async def compare(order_id: str) -> None:
+    await set_order_status(order_id, "comparing")
+    notes = await store.list("notes")
+    for m in await store.list("materials", order_id=order_id):
+        quotes = await store.list("quotes", material_id=m["id"])
+        relevant = [n for n in notes if n.get("material_canonical") in (None, m["canonical_name"])]
+        ranking = await grok.rank_quotes(m, quotes, relevant) if quotes else []
+        top = next((r["quote_id"] for r in sorted(ranking, key=lambda r: r["rank"])), None)
+        await store.update("materials", m["id"], {"ranking": ranking, "recommended_quote_id": top})
+    await log("Master agent", "agent", "Comparison ready", order_id)
+    await set_order_status(order_id, "awaiting_pick")
+
+
+# ------------------------------------------------------------ 5. pick and order
+
+async def place_orders(order_id: str, selections: list[dict], buyer: str) -> list[dict]:
+    pos = []
+    for sel in selections:
+        q = await store.get("quotes", sel["quote_id"])
+        m = await store.get("materials", sel["material_id"])
+        if not q or not m or q["material_id"] != m["id"]:
+            raise ValueError(f"Quote {sel['quote_id']} does not belong to material {sel['material_id']}")
+        await log(buyer, "human", f"Picked {q['supplier']} for {m['name']}", order_id)
+        po = {"id": new_id("po"), "order_id": order_id, "material_id": m["id"], "quote_id": q["id"],
+              "supplier": q["supplier"], "amount_eur": round((q["unit_price_eur"] or 0) * m["qty"], 2),
+              "status": "ordered"}
+        chain = await avalanche.create_order(po)
+        po.update(chain)
+        pos.append(await store.insert("purchase_orders", po))
+        await log("Order agent", "agent",
+                  f"Purchase order to {q['supplier']}, EUR {po['amount_eur']} locked in escrow", order_id)
+    await set_order_status(order_id, "ordered")
+    return pos
+
+
+async def advance_status(order_id: str, status: str, actor: str) -> None:
+    if status not in ("shipped", "delivered"):
+        raise ValueError("Only shipped or delivered can be set by hand")
+    for po in await store.list("purchase_orders", order_id=order_id):
+        tx = await avalanche.update_status(po.get("chain_order_id") or 0, status)
+        await store.update("purchase_orders", po["id"], {"status": status, "status_tx_hash": tx})
+    await log(actor, "human", f"Marked {status}", order_id)
+    await set_order_status(order_id, status)
+    if status == "delivered":
+        await log("Order agent", "agent", "Delivery confirmed, escrow released to suppliers", order_id)
+        await set_order_status(order_id, "paid")
+
+
+# ------------------------------------------------------------ team view
+
+OPEN = {"new", "planning", "calling", "comparing", "awaiting_pick"}
+
+
+async def refresh_overlaps() -> list[dict]:
+    """Group open orders by canonical material. Two or more orders = an overlap."""
+    orders = {o["id"]: o for o in await store.list("orders") if o["status"] in OPEN}
+    groups: dict[str, list[dict]] = {}
+    for m in await store.list("materials"):
+        if m["order_id"] in orders:
+            groups.setdefault(m["canonical_name"], []).append(m)
+
+    existing = {o["canonical_name"]: o for o in await store.list("overlaps")}
+    result = []
+    for name, mats in groups.items():
+        order_ids = sorted({m["order_id"] for m in mats})
+        if len(order_ids) < 2:
+            continue
+        row = {"canonical_name": name, "order_ids": order_ids,
+               "buyer_ids": sorted({orders[i]["buyer_id"] for i in order_ids}),
+               "total_qty": round(sum(m["qty"] for m in mats), 2), "unit": mats[0]["unit"]}
+        if name in existing:
+            row = await store.update("overlaps", existing[name]["id"], row)
+        else:
+            row = await store.insert("overlaps", {"id": new_id("ovl"), "combined": False, **row})
+            await log("Overlap check", "agent",
+                      f"{len(order_ids)} orders need {name} ({row['total_qty']} {row['unit']})")
+        result.append(row)
+    return result
+
+
+async def combine_overlap(overlap_id: str, actor: str) -> dict:
+    """TODO(grok-stream): ask the best supplier for one quote on the total quantity.
+    For now this marks the overlap as combined and logs it."""
+    ovl = await store.update("overlaps", overlap_id, {"combined": True})
+    await log(actor, "human",
+              f"Combined {ovl['canonical_name']} across {len(ovl['order_ids'])} orders "
+              f"({ovl['total_qty']} {ovl['unit']})")
+    return ovl

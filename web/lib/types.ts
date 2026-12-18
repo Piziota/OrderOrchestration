@@ -1,0 +1,105 @@
+// Mirrors api/app/models.py. Change both in the same commit.
+
+export type OrderStatus =
+  | "new" | "planning" | "calling" | "comparing" | "awaiting_pick"
+  | "ordered" | "shipped" | "delivered" | "paid";
+
+export interface Material {
+  id: string;
+  order_id: string;
+  name: string;
+  canonical_name: string;
+  qty: number;
+  unit: string;
+  needed_by: string;
+  recommended_quote_id: string | null;
+}
+
+export interface Quote {
+  id: string;
+  material_id: string;
+  supplier: string;
+  phone: string;
+  unit_price_eur: number | null;
+  delivery_date: string | null;
+  lead_time_days: number | null;
+  payment_terms: string | null;
+  min_order_qty: string | null;
+  summary: string | null;
+  quoted_at: string;
+  reused: boolean;
+}
+
+export interface RankedQuote { quote_id: string; rank: number; reason: string }
+
+export interface MaterialComparison {
+  material_id: string;
+  material_name: string;
+  qty: number;
+  unit: string;
+  quotes: Quote[];
+  ranking: RankedQuote[];
+  recommended_quote_id: string | null;
+}
+
+export interface PurchaseOrder {
+  id: string;
+  material_id: string;
+  supplier: string;
+  amount_eur: number;
+  tx_hash: string | null;
+  explorer_url?: string;
+  status: OrderStatus;
+}
+
+export interface CallJob {
+  id: string;
+  material_name: string;
+  supplier: { name: string; phone: string };
+  status: "pending" | "completed" | "no_answer" | "failed";
+}
+
+export interface Order {
+  id: string;
+  customer: string;
+  product: string;
+  quantity: number;
+  due_date: string;
+  buyer_id: string;
+  location: string;
+  status: OrderStatus;
+  created_at: string;
+  materials?: Material[];
+  purchase_orders?: PurchaseOrder[];
+  calls?: CallJob[];
+}
+
+export interface Buyer { id: string; name: string; orders: Order[] }
+
+export interface Overlap {
+  id: string;
+  canonical_name: string;
+  order_ids: string[];
+  buyer_ids: string[];
+  total_qty: number;
+  unit: string;
+  combined: boolean;
+}
+
+export interface Note {
+  id: string;
+  author: string;
+  body: string;
+  supplier: string | null;
+  material_canonical: string | null;
+  created_at: string;
+}
+
+export interface Activity {
+  id: number;
+  actor: string;
+  actor_type: "human" | "agent";
+  order_id: string | null;
+  action: string;
+  created_at: string;
+}

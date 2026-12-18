@@ -1,0 +1,209 @@
+"""Data contracts shared by every agent and endpoint.
+
+This file is the single source of truth for the JSON that moves between
+agents, the database and the dashboard. docs/CONTRACTS.md describes the same
+shapes in prose. If you change a model here, update CONTRACTS.md and the
+TypeScript types in web/lib/types.ts in the same commit.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from enum import Enum
+from typing import Optional
+
+from pydantic import BaseModel, Field
+
+
+class OrderStatus(str, Enum):
+    new = "new"
+    planning = "planning"
+    calling = "calling"
+    comparing = "comparing"
+    awaiting_pick = "awaiting_pick"
+    ordered = "ordered"
+    shipped = "shipped"
+    delivered = "delivered"
+    paid = "paid"
+
+
+class CallStatus(str, Enum):
+    pending = "pending"
+    completed = "completed"
+    no_answer = "no_answer"
+    failed = "failed"
+
+
+# ---------- inputs from the dashboard ----------
+
+class OrderCreate(BaseModel):
+    customer: str = Field(examples=["BMW"])
+    product: str = Field(examples=["500 bracket assemblies"])
+    quantity: float = Field(examples=[500])
+    due_date: date
+    buyer_id: str = Field(examples=["buyer-a"])
+    location: str = Field(default="Vienna, Austria")
+    notes: Optional[str] = None
+
+
+class Selection(BaseModel):
+    material_id: str
+    quote_id: str
+
+
+class SelectionRequest(BaseModel):
+    selections: list[Selection]
+
+
+class StatusUpdate(BaseModel):
+    status: OrderStatus  # only shipped or delivered are accepted
+
+
+class NoteCreate(BaseModel):
+    author: str
+    body: str
+    supplier: Optional[str] = None
+    material_canonical: Optional[str] = None
+
+
+# ---------- agent outputs ----------
+
+class Material(BaseModel):
+    """Produced by the master agent (plan)."""
+    id: str
+    order_id: str
+    name: str
+    canonical_name: str = Field(description="Lowercase, normalised; used for overlaps and quote reuse")
+    qty: float
+    unit: str
+    needed_by: date
+
+
+class Supplier(BaseModel):
+    """Produced by a material agent (search)."""
+    name: str
+    phone: str
+    location: str
+    source_url: Optional[str] = None
+
+
+class CallJob(BaseModel):
+    """Sent to Mazed by a material agent."""
+    id: str
+    order_id: str
+    material_id: str
+    supplier: Supplier
+    material_name: str
+    qty: float
+    unit: str
+    needed_by: date
+    status: CallStatus = CallStatus.pending
+
+
+class CallResult(BaseModel):
+    """Posted back by Mazed to POST /webhooks/mazed."""
+    call_id: str
+    status: CallStatus
+    unit_price_eur: Optional[float] = None
+    delivery_date: Optional[date] = None
+    lead_time_days: Optional[int] = None
+    payment_terms: Optional[str] = None
+    min_order_qty: Optional[str] = None
+    summary: Optional[str] = None
+    transcript: Optional[str] = None
+
+
+class Quote(BaseModel):
+    id: str
+    order_id: str
+    material_id: str
+    material_canonical: str
+    supplier: str
+    phone: str
+    unit_price_eur: Optional[float]
+    delivery_date: Optional[date]
+    lead_time_days: Optional[int]
+    payment_terms: Optional[str]
+    min_order_qty: Optional[str]
+    summary: Optional[str]
+    quoted_at: datetime
+    reused: bool = False
+
+
+class RankedQuote(BaseModel):
+    quote_id: str
+    rank: int
+    reason: str
+
+
+class MaterialComparison(BaseModel):
+    material_id: str
+    material_name: str
+    qty: float
+    unit: str
+    quotes: list[Quote]
+    ranking: list[RankedQuote]
+    recommended_quote_id: Optional[str]
+
+
+class Comparison(BaseModel):
+    order_id: str
+    materials: list[MaterialComparison]
+
+
+class PurchaseOrder(BaseModel):
+    id: str
+    order_id: str
+    material_id: str
+    quote_id: str
+    supplier: str
+    amount_eur: float
+    tx_hash: Optional[str] = None
+    chain_order_id: Optional[int] = None
+    status: OrderStatus = OrderStatus.ordered
+
+
+class Order(BaseModel):
+    id: str
+    customer: str
+    product: str
+    quantity: float
+    due_date: date
+    buyer_id: str
+    location: str
+    status: OrderStatus
+    created_at: datetime
+    materials: list[Material] = []
+    purchase_orders: list[PurchaseOrder] = []
+
+
+class Note(BaseModel):
+    id: str
+    author: str
+    body: str
+    supplier: Optional[str]
+    material_canonical: Optional[str]
+    created_at: datetime
+
+
+class Overlap(BaseModel):
+    id: str
+    canonical_name: str
+    order_ids: list[str]
+    buyer_ids: list[str]
+    total_qty: float
+    unit: str
+
+
+class Activity(BaseModel):
+    id: int
+    actor: str
+    actor_type: str  # "human" or "agent"
+    order_id: Optional[str]
+    action: str
+    created_at: datetime
+
+
+class Buyer(BaseModel):
+    id: str
+    name: str

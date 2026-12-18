@@ -1,0 +1,100 @@
+# System design
+
+Full version with diagrams: https://claude.ai/artifact/FuZNR45TpuSr4g43nmY7Ay (Order Agent: System Design and Build Plan). This file is the in-repo summary that agents work from.
+
+## Architecture
+
+```
+            Imploa AI workspace (the team + coding agents build everything in this box)
+ ┌──────────────────────────────────────────────────────────────────────────────────┐
+ │  web/  Dashboard (Next.js)                                                         │
+ │  orders · comparison · pick · status · team board · overlaps · notes · activity    │
+ │        │ REST                                              ▲ realtime / polling     │
+ │        ▼                                                   │                        │
+ │  api/  Backend (FastAPI) ─────────────────────────────▶ Supabase Postgres          │
+ │   master agent · material agents · compare · order agent   orders, materials,      │
+ │   webhook receiver · overlap check                          call_jobs, quotes,      │
+ │                                                             notes, purchase_orders, │
+ │                                                             overlaps, activity      │
+ └──────┬───────────────────────┬──────────────────────────┬───────────────────────────┘
+        │ HTTPS                 │ call jobs ▲ webhook      │ RPC
+        ▼                       ▼           │              ▼
+    Grok API (xAI)            Mazed ────────┘        Avalanche Fuji
+    plan, search, rank        phone calls             OrderEscrow.sol
+                                │
+                                ▼
+                     Suppliers (team phones in the demo)
+```
+
+Rule: only the backend talks to Grok, Mazed and Avalanche. Keys stay on the server.
+
+## End-to-end flow
+
+Order statuses: `new → planning → calling → comparing → awaiting_pick → ordered → shipped → delivered → paid`.
+
+1. **Order in.** `POST /orders` saves the order (`new`) and runs the pipeline.
+2. **Plan.** Master agent: Grok turns the order into materials with canonical names (`planning`).
+3. **Overlap check.** Open orders are grouped by canonical material; 2+ orders = overlap alert.
+4. **Find suppliers.** One material agent per material, in parallel: Grok web search, 3–5 suppliers.
+5. **Reuse or call.** A quote younger than `QUOTE_REUSE_DAYS` for the same material and supplier is reused. Otherwise a `call_job` is created (`calling`). All jobs are created before any call starts.
+6. **Call results.** Mazed posts to `POST /webhooks/mazed` (mock mode calls the same handler directly). The quote is saved. When no job is `pending`, compare runs.
+7. **Compare.** Grok ranks quotes per material with team notes; a recommended quote per material (`awaiting_pick`).
+8. **Pick.** Buyer chooses one quote per material: `POST /orders/{id}/selections`.
+9. **Order and escrow.** Order agent writes one purchase order per material to `OrderEscrow` and locks the payment (`ordered`).
+10. **Track and pay.** `POST /orders/{id}/status` with `shipped`, then `delivered`; delivery releases escrow (`paid`).
+
+## Agents
+
+| Agent | Code | Input | Output | Tools |
+| --- | --- | --- | --- | --- |
+| Master: plan | `pipeline.run_order` + `grok.plan_materials` | order | materials | Grok |
+| Material agent | `pipeline.prepare_material` + `grok.find_suppliers` | one material | call jobs or reused quotes | Grok search, quotes table |
+| Caller | `pipeline.dispatch_call` + `mazed.start_call` | call job | call result (via webhook) | Mazed |
+| Master: compare | `pipeline.compare` + `grok.rank_quotes` | quotes + notes | ranking, recommended quote | Grok |
+| Overlap check | `pipeline.refresh_overlaps` | open orders | overlaps | none (plain code) |
+| Order agent | `pipeline.place_orders` + `avalanche.create_order` | picks | purchase orders, tx hashes | Avalanche |
+
+## Backend API
+
+| Endpoint | Called by | Does |
+| --- | --- | --- |
+| `GET /health` | anyone | Mock switches and store type |
+| `POST /orders` | web | Create order and run the pipeline |
+| `GET /orders` · `GET /orders/{id}` | web | Orders; one order with materials, calls, purchase orders |
+| `GET /orders/{id}/comparison` | web | Quotes and ranking per material |
+| `POST /orders/{id}/selections?buyer=` | web | Picks → purchase orders + escrow |
+| `POST /orders/{id}/status` | web (demo buttons) | `shipped` or `delivered` (releases escrow) |
+| `POST /webhooks/mazed` | Mazed | Call result |
+| `GET /team/board` | web | Buyers with their orders |
+| `GET /overlaps` · `POST /overlaps/{id}/combine` | web | Overlap alerts; combine |
+| `GET /notes` · `POST /notes` | web | Shared notes |
+| `GET /activity` | web | Activity feed, newest first |
+
+## Team workspace (Imploa requirement)
+
+- **Who works on what:** `/team` page, one column per buyer.
+- **Shared resources:** overlap alerts and Combine.
+- **Shared knowledge:** quotes are reused across orders; notes feed the ranking.
+- **Humans and agents side by side:** every step writes an `activity` row with `actor_type` human or agent.
+
+## Build plan
+
+| Phase | Gate |
+| --- | --- |
+| 1. Set up: repo, tables, data contracts | G1 formats agreed |
+| 2. Build on mocks | G2 mock run end to end |
+| 3. Real tools: Grok, Mazed to team phones, Fuji | G3 one real order works |
+| 4. Team view polish and demo | G4 demo rehearsed twice |
+
+Tasks per stream: `TASKS.md`.
+
+## Risks and fallbacks
+
+| Risk | Fallback |
+| --- | --- |
+| Mazed call fails or no answer | Mark `no_answer`, move on; `MOCK_MAZED=true` or recorded results (MAZED-5) |
+| Grok returns invalid JSON | JSON mode + one retry with a stricter prompt |
+| Search finds no usable suppliers | Demo supplier list; team phones via `ALLOWED_CALL_NUMBERS` |
+| Webhook cannot reach the API | Deployed API on Vercel gives a public URL; locally use ngrok |
+| Fuji slow or down | `MOCK_CHAIN=true`; status kept in the database |
+| Wi-Fi drops on stage | Backup video (DEMO-2) |
