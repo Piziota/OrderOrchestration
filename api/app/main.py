@@ -53,7 +53,8 @@ async def get_order(order_id: str):
         raise HTTPException(404, "Order not found")
     pos = await store.list("purchase_orders", order_id=order_id)
     for po in pos:
-        if po.get("tx_hash"):
+        # Mock hashes are fake, so only real chain transactions get an explorer link.
+        if po.get("tx_hash") and not settings.mock_chain:
             po["explorer_url"] = avalanche.explorer_url(po["tx_hash"])
     return {**order, "materials": await store.list("materials", order_id=order_id),
             "purchase_orders": pos,

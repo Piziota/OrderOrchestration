@@ -4,6 +4,8 @@ An AI agent for order planning and supplier sourcing. Built at the **Grok Build 
 
 **Grok** plans the order and finds suppliers · **Mazed** phones the suppliers · a **buyer** picks · **Avalanche** holds the payment until delivery · a **team view** shows who works on what and shares quotes and lessons across orders.
 
+**Live:** dashboard https://order-orchestration-web-amber.vercel.app · API https://order-orchestration-api-umber.vercel.app/docs
+
 ## Run it (mock mode, no keys needed)
 
 ```bash

@@ -16,10 +16,10 @@ Phases and gates: `docs/SYSTEM_DESIGN.md`, "Build plan". Do not start phase 3 ta
 
 | ID | Task | Acceptance criteria | Owner | Status | Depends on |
 | --- | --- | --- | --- | --- | --- |
-| OPS-1 | Create Supabase project, run `supabase/schema.sql` | Tables visible in Supabase; `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` set in Vercel (api) | | todo | |
-| OPS-2 | Deploy `api/` to Vercel | `GET /health` answers on the public URL with `store: SupabaseStore` | | todo | OPS-1 |
-| OPS-3 | Deploy `web/` to Vercel | Dashboard loads and talks to the deployed API (`NEXT_PUBLIC_API_URL`) | | todo | OPS-2 |
-| OPS-4 | Set `WEB_ORIGIN` on the API to the web URL | Browser calls succeed without CORS errors | | todo | OPS-3 |
+| OPS-1 | Create Supabase project, run `supabase/schema.sql` | Tables visible in Supabase; `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` set in Vercel (api). Until then the live API loses data between serverless instances ("Order not found") | | todo | |
+| OPS-2 | Deploy `api/` to Vercel | Live at https://order-orchestration-api-umber.vercel.app (Vercel project `order-orchestration-api`, root `api/`, auto-deploys from `main`). Still needs `store: SupabaseStore` after OPS-1 | Claude | doing | OPS-1 |
+| OPS-3 | Deploy `web/` to Vercel | Live at https://order-orchestration-web-amber.vercel.app (project `order-orchestration-web`, root `web/`, `NEXT_PUBLIC_API_URL` set) | Claude | done | |
+| OPS-4 | Set `WEB_ORIGIN` on the API to the web URL | Browser calls succeed without CORS errors (currently `*`, works) | | todo | OPS-3 |
 
 ## Grok stream
 

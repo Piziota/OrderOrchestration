@@ -26,6 +26,13 @@ cd api && pip install -r requirements.txt && pytest -q && uvicorn app.main:app -
 cd web && npm install && echo "NEXT_PUBLIC_API_URL=http://localhost:8000" > .env.local && npm run dev
 ```
 
+## Live URLs
+
+- Dashboard: https://order-orchestration-web-amber.vercel.app
+- API: https://order-orchestration-api-umber.vercel.app (health: `/health`, docs: `/docs`)
+
+Both Vercel projects (`order-orchestration-web`, `order-orchestration-api`) auto-deploy on every push to `main`.
+
 ## Deploy on Vercel (two projects from one repo)
 
 **API**
