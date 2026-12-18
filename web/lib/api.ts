@@ -18,6 +18,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   me: () => call<{buyer_id: string}>("/me"),
   tick: () => call("/calls/tick", { method: "POST" }),
+  suppliers: () => call<(Supplier & {id: string; materials: string[]; checked_at: string})[]>("/suppliers"),
   listOrders: () => call<Order[]>("/orders"),
   getOrder: (id: string) => call<Order>(`/orders/${id}`),
   createOrder: (body: {

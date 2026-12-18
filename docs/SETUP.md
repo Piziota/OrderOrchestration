@@ -70,3 +70,33 @@ Both Vercel projects (`order-orchestration-web`, `order-orchestration-api`) auto
 ## Long requests
 
 Planning and supplier search run inside order creation. Approval queues calls in the reviewed order. Ensure the hosting request duration accommodates these operations. There is no background retry of interrupted planning or sourcing yet.
+
+## Supplier directory
+
+The procurement API keeps its existing SUPABASE_URL and server key. The directory
+has an explicit write destination. Confirm the Supabase project reference first.
+Apply supabase/suppliers.sql to the chosen project, independently of schema.sql.
+It can be the order project or a separate project. The script creates two
+RLS-protected tables, no order-table dependencies and no demo rows.
+
+Configure SUPPLIER_SUPABASE_URL and SUPPLIER_SUPABASE_SERVICE_KEY together on
+the API server. Use the URL and service role secret of the same selected
+project. Restart and check that GET /health shows supplier_store as SupabaseStore.
+Without both variables the directory is memory-only and lost on a cold start.
+Setting just one variable fails startup. Never expose the server key to Next.js.
+
+Open Suppliers in the dashboard after creating an order. New Grok searches
+populate the directory before approval. Existing order snapshots remain
+unchanged. No historical phone numbers are imported from call jobs or quotes,
+because team numbers can appear there. Verify the company identity, source,
+specification and delivery details during approval. A phone match establishes
+only that the cited page contains the proposed number. Failed checks, redirects,
+non-HTML pages and local-only phone formats require manual review.
+
+Run python benchmark_suppliers.py from api with the environment loaded.
+Default mocks test the 20 cases offline. With MOCK_GROK=false and XAI_API_KEY
+set, the script requests 20 live searches plus any parsing retries, which may
+incur charges. Review product URLs manually for relevance. Record how often at
+least five independent relevant suppliers have matching contact numbers before
+deciding whether to supplement Grok with Apify. No calls or database writes
+are made by this benchmark.

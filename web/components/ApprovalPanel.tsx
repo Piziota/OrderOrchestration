@@ -71,9 +71,12 @@ export function ApprovalPanel({ orderId, buyer, onApproved }: {
                   <td>{i + 1}</td>
                   <td>{s.name}{" "}
                     {s.previous_orders ? <span className="badge good">ordered {s.previous_orders}x before</span> : null}
+                    {s.evidence && <div className="muted">{s.evidence}</div>}
                     {s.location && <div className="muted">{s.location}</div>}</td>
-                  <td>{s.phone || <span className="badge warn">no number</span>}</td>
-                  <td>{s.source_url ? <a href={s.source_url} target="_blank" rel="noreferrer">link</a> : "–"}</td>
+                  <td>{s.phone || <span className="badge warn">no number</span>}
+                  <div className="muted">{s.verification_status?.replace("_", " ") || "manual"}</div></td>
+                  <td>{s.product_url?.startsWith("https://") && <a href={s.product_url} target="_blank" rel="noreferrer">Product · </a>}
+                  {s.source_url?.startsWith("https://") ? <a href={s.source_url} target="_blank" rel="noreferrer">link</a> : "–"}</td>
                   <td className="row" style={{ flexWrap: "nowrap" }}>
                     <button className="ghost" aria-label="Move up" onClick={() => move(m, i, -1)} disabled={i === 0}>↑</button>
                     <button className="ghost" aria-label="Move down" onClick={() => move(m, i, 1)} disabled={i === m.suppliers.length - 1}>↓</button>

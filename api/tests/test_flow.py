@@ -10,6 +10,8 @@ import pytest
 for switch in ("MOCK_GROK", "MOCK_MAZED", "MOCK_CHAIN"):
     os.environ[switch] = "true"
 os.environ["SUPABASE_URL"] = ""
+os.environ["SUPPLIER_SUPABASE_URL"] = ""
+os.environ["SUPPLIER_SUPABASE_SERVICE_KEY"] = ""
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -422,3 +424,51 @@ def test_agent_failure_marks_order_failed(monkeypatch):
     assert r.json()["status"] == "failed"
     feed = client.get("/activity?limit=50").json()
     assert any("model not found" in a["action"] for a in feed)
+
+
+def test_supplier_directory_reuses_distinct_companies(monkeypatch):
+    from app.integrations import grok
+    store.reset()
+    new_order("A", "buyer-a", approve=False)
+    contacts = client.get("/suppliers").json()
+    assert len(contacts) == 10 and all(len(c["materials"]) == 3 for c in contacts)
+    assert all(c["verification_status"] == "mock" for c in contacts)
+    assert TestClient(app).get("/suppliers").status_code == 401
+
+    async def unexpected(*args):
+        raise AssertionError("Should use saved directory")
+
+    monkeypatch.setattr(grok, "find_suppliers", unexpected)
+    new_order("B", "buyer-b", approve=False)
+    assert len(store.tables["supplier_materials"]) == 30
+    assert not store.tables["call_jobs"]
+
+
+def test_directory_contact_checks_and_isolation(monkeypatch):
+    import asyncio
+    from app import directory
+    store.reset()
+    monkeypatch.setattr(settings, "mock_grok", False)
+
+    async def fixture_page(url):
+        return '<a href="tel:+43-1-1234567">Office</a><script>+4315555555</script>'
+
+    monkeypatch.setattr(directory, "fetch_page", fixture_page)
+    m = {"canonical_name": "steel", "spec": "DC01"}
+    contact = {"name": "Steel", "phone": "+4311234567", "source_url": "https://steel.example/contact"}
+    leads = [contact, contact, dict(contact, source_url="file:///example"),
+             dict(contact, name="Other", phone="+4315555555", verification_status="phone_matched")]
+    saved = asyncio.run(directory.save(leads, m, "Vienna"))
+    assert [r["verification_status"] for r in saved] == ["phone_matched", "unconfirmed"]
+    assert len(asyncio.run(directory.cached(m, "Vienna"))) == 1
+    assert not asyncio.run(directory.cached(m, "Linz"))
+    assert not asyncio.run(directory.cached(dict(m, spec="DC04"), "Vienna"))
+    monkeypatch.setattr(settings, "mock_grok", True)
+    assert not asyncio.run(directory.cached(m, "Vienna"))
+
+
+def test_directory_rejects_nonpublic_addresses():
+    import asyncio
+    from app.directory import fetch_page
+    assert asyncio.run(fetch_page("https://127.0.0.1/contact")) == ""
+    assert asyncio.run(fetch_page("https://169.254.169.254/")) == ""

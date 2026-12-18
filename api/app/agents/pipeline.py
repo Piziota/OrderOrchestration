@@ -18,6 +18,7 @@ import math
 from datetime import datetime, timedelta, timezone
 
 from ..config import settings
+from .. import directory
 from ..integrations import avalanche, grok, mazed
 from ..store import log, now_iso, store
 
@@ -76,17 +77,22 @@ async def find_material_suppliers(order: dict, material: dict) -> list[dict]:
     n = settings.suppliers_per_material
 
     history = await supplier_history(material["canonical_name"])
-    known = [{"name": h["supplier"], "phone": h["phone"], "location": "",
-              "source_url": None, "previous_orders": h["orders"]}
-             for h in sorted(history.values(), key=lambda h: -h["orders"])][:n]
-    if known:
+    known = await directory.cached(material, order["location"])
+    for contact in known:
+        contact["previous_orders"] = history.get(contact["name"], {}).get("orders", 0)
+    known.sort(key=lambda c: -c["previous_orders"])
+    known = known[:n]
+    if history and known:
         await log(agent, "agent",
                   f"History: ordered {material['canonical_name']} before from "
                   + ", ".join(f"{k['name']} ({k['previous_orders']}x)" for k in known), order["id"])
 
-    new = await grok.find_suppliers(material, order["location"], known, max(1, n - len(known)))
+    raw = await grok.find_suppliers(material, order["location"], known, n - len(known)) if len(known) < n else []
+    new = await directory.save(raw, material, order["location"])
+    for contact in new:
+        contact["previous_orders"] = history.get(contact["name"], {}).get("orders", 0)
     await log(agent, "agent", f"Found {len(new)} new suppliers", order["id"])
-    suppliers = known + [{**s, "previous_orders": 0} for s in new]
+    suppliers = known + new
     missing = sum(1 for s in suppliers if not s.get("phone"))
     if missing:
         await log(agent, "agent", f"{missing} suppliers have no phone number", order["id"])
@@ -109,8 +115,11 @@ async def update_plan(order_id: str, edits: list[dict], actor: str) -> None:
         if e.get("spec") is not None and e["spec"] != m.get("spec"):
             fields["spec"] = e["spec"]
         if e.get("suppliers") is not None:
-            fields["suppliers"] = [{"previous_orders": 0, "location": "", "source_url": None, **s}
-                                   for s in e["suppliers"]]
+            existing = {(s["name"], s["phone"]): s for s in m.get("suppliers") or []}
+            fields["suppliers"] = [existing.get((s["name"], s["phone"])) or {
+                "name": s["name"], "phone": s["phone"], "location": s.get("location", ""),
+                "previous_orders": 0, "source_url": None, "verification_status": "manual"
+            } for s in e["suppliers"]]
         if fields:
             await store.update("materials", m["id"], fields)
             await log(actor, "human", f"Edited {', '.join(fields)} for {m['name']}", order_id)

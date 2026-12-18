@@ -117,3 +117,18 @@ Call result fields plus `id`, `order_id`, `material_id`, `material_canonical`, `
 ```
 
 Built from `purchase_orders` for one `material_canonical`. Material agents put these suppliers first; the compare step passes it to Grok.
+
+## Supplier directory
+
+GET /suppliers requires a buyer bearer token. It returns an array with id, name,
+phone, location, source_url, verification_status, origin, checked_at and materials
+(distinct canonical names). A supplier ID is derived from source mode, normalized
+company name and website host. Alternate domains and name variants may need review.
+A supplier_materials row stores supplier_id, material, destination, spec, product_url,
+evidence and seen_at. The contact source is separate from product evidence.
+
+Material plans include supplier_id, product_url, evidence and verification_status.
+The API preserves matching contacts during edits and labels additions manual.
+Only phone_matched entries or mock fixtures from the matching mode are reused
+for up to 30 days with matching material, spec and destination. The unconfirmed
+status never establishes supplier identity. The allowlist still governs all calls.

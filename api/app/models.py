@@ -107,6 +107,10 @@ class Material(BaseModel):
 
 class Supplier(BaseModel):
     """Produced by a material agent (search)."""
+    supplier_id: Optional[str] = None
+    verification_status: Optional[str] = None
+    product_url: Optional[str] = None
+    evidence: Optional[str] = None
     name: str
     phone: str
     location: str

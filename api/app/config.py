@@ -35,6 +35,9 @@ class Settings:
     supabase_service_key: str = (os.getenv("SUPABASE_SERVICE_KEY") or os.getenv("SUPABASE_SECRET_KEY")
                                  or os.getenv("SUPABASE_SERVICE_ROLE_KEY", ""))
 
+    directory_url = os.getenv("SUPPLIER_SUPABASE_URL", "").strip()
+    directory_key = os.getenv("SUPPLIER_SUPABASE_SERVICE_KEY", "").strip()
+
     # Avalanche Fuji
     avax_rpc_url: str = os.getenv("AVAX_RPC_URL", "https://api.avax-test.network/ext/bc/C/rpc")
     avax_private_key: str = os.getenv("AVAX_PRIVATE_KEY", "")  # TEST WALLET ONLY

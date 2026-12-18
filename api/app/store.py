@@ -19,7 +19,7 @@ import httpx
 
 from .config import settings
 
-TABLES = ["buyers", "orders", "materials", "call_jobs", "quotes", "notes",
+TABLES = ["suppliers", "supplier_materials", "buyers", "orders", "materials", "call_jobs", "quotes", "notes",
           "purchase_orders", "overlap_alerts", "activity"]
 
 
@@ -39,6 +39,11 @@ class MemoryStore:
     def seed(self) -> None:
         for b in SEED_BUYERS:
             self.tables["buyers"].append(dict(b))
+
+    async def upsert_many(self, table, rows):
+        for row in rows:
+            if not await self.update(table, row["id"], row):
+                await self.insert(table, row)
 
     async def insert(self, table: str, row: dict) -> dict:
         row = dict(row)
@@ -115,6 +120,15 @@ class SupabaseStore:
             r.raise_for_status()
             return r.json() if r.content else []
 
+    async def upsert_many(self, table, rows):
+        if not rows:
+            return
+        headers = {**self.headers, "Prefer": "resolution=merge-duplicates,return=minimal"}
+        async with httpx.AsyncClient(timeout=20) as client:
+            response = await client.post(f"{self.base}/{table}", params={"on_conflict": "id"},
+                                         headers=headers, json=rows)
+            response.raise_for_status()
+
     async def insert(self, table: str, row: dict) -> dict:
         return (await self._req("POST", table, json=row))[0]
 
@@ -167,6 +181,15 @@ def make_store():
 
 
 store = make_store()
+if bool(settings.directory_url) != bool(settings.directory_key):
+    raise ValueError("Configure both supplier database settings or leave both empty")
+if settings.directory_url:
+    directory = SupabaseStore(settings.directory_url, settings.directory_key)
+elif isinstance(store, MemoryStore):
+    directory = store
+else:
+    # Never infer the write destination from a Vercel integration.
+    directory = MemoryStore()
 
 
 async def log(actor: str, actor_type: str, action: str, order_id: Optional[str] = None) -> None:

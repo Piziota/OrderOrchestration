@@ -25,6 +25,7 @@ Phases and gates: `docs/SYSTEM_DESIGN.md`, "Build plan". Do not start phase 3 ta
 
 | ID | Task | Acceptance criteria | Owner | Status | Depends on |
 | --- | --- | --- | --- | --- | --- |
+| GROK-DIRECTORY | Supplier directory | Local directory, phone checks and benchmark harness tested. Live migration and benchmark pending | Codex | doing | |
 | GROK-1 | Real planning call | With `MOCK_GROK=false` and `XAI_API_KEY` set, a BMW order returns 2 to 6 sensible materials with canonical names and search briefs | | todo | |
 | GROK-2 | Web search for suppliers | Code done (Responses API + `web_search` tool). Check with a live key: real suppliers with source URLs and phone numbers | | todo | GROK-1 |
 | GROK-3 | Real ranking | `rank_quotes` returns a ranking with one-line reasons; team notes visibly change the order | | todo | GROK-1 |

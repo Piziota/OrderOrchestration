@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from .agents import pipeline
+from . import directory
 from .config import settings
 from .integrations import avalanche, mazed
 from .models import NoteCreate, OrderCreate, PlanEdit, SelectionRequest, StatusUpdate
@@ -27,7 +28,7 @@ app.add_middleware(CORSMiddleware, allow_origins=[settings.web_origin], allow_me
 async def health():
     return {"ok": True, "mock": {"grok": settings.mock_grok, "mazed": settings.mock_mazed,
                                  "chain": settings.mock_chain},
-            "store": type(store).__name__}
+            "supplier_store": type(directory.directory).__name__, "store": type(store).__name__}
 
 
 async def identity(request: Request):
@@ -189,6 +190,16 @@ async def mazed_webhook(request: Request):
 
 
 # ------------------------------------------------------------ team view
+
+@team.get("/suppliers")
+async def suppliers():
+    contacts = await directory.directory.list("suppliers", origin=directory.origin())
+    links = await directory.directory.list("supplier_materials")
+    by_id = {}
+    for link in links:
+        by_id.setdefault(link["supplier_id"], set()).add(link["material"])
+    return [{**c, "materials": sorted(by_id.get(c["id"], []))} for c in contacts]
+
 
 @team.get("/team/board")
 async def team_board():

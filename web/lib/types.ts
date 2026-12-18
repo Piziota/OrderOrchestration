@@ -118,6 +118,10 @@ export interface Activity {
 }
 
 export interface Supplier {
+  supplier_id?: string;
+  verification_status?: string;
+  product_url?: string | null;
+  evidence?: string | null;
   name: string;
   phone: string;
   location?: string;
