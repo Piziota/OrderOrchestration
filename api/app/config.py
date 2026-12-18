@@ -31,7 +31,9 @@ class Settings:
 
     # Supabase (empty = in-memory store, fine for local dev and tests only)
     supabase_url: str = os.getenv("SUPABASE_URL", "")
-    supabase_service_key: str = os.getenv("SUPABASE_SERVICE_KEY", "")
+    # Vercel's Supabase integration sets SUPABASE_URL and SUPABASE_SECRET_KEY automatically.
+    supabase_service_key: str = (os.getenv("SUPABASE_SERVICE_KEY") or os.getenv("SUPABASE_SECRET_KEY")
+                                 or os.getenv("SUPABASE_SERVICE_ROLE_KEY", ""))
 
     # Avalanche Fuji
     avax_rpc_url: str = os.getenv("AVAX_RPC_URL", "https://api.avax-test.network/ext/bc/C/rpc")

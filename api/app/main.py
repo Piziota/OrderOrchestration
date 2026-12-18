@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .agents import pipeline
 from .config import settings
 from .integrations import avalanche, mazed
-from .models import NoteCreate, OrderCreate, SelectionRequest, StatusUpdate
+from .models import NoteCreate, OrderCreate, PlanEdit, SelectionRequest, StatusUpdate
 from .store import log, now_iso, store
 
 app = FastAPI(title="Order Agent API", version="0.1.0")
@@ -35,8 +35,8 @@ async def create_order(body: OrderCreate):
              "status": "new", "created_at": now_iso()}
     await store.insert("orders", order)
     await log(body.buyer_id, "human", f"Created order: {body.customer}, {body.product}", order["id"])
-    # Runs inline so it also works on serverless hosting. With real Mazed calls
-    # the request returns while status is "calling"; the webhook finishes it.
+    # Plans and finds suppliers, then stops at awaiting_approval. Nothing is
+    # called until a buyer approves via POST /orders/{id}/approve.
     await pipeline.run_order(order["id"])
     return await get_order(order["id"])
 
@@ -59,6 +59,43 @@ async def get_order(order_id: str):
     return {**order, "materials": await store.list("materials", order_id=order_id),
             "purchase_orders": pos,
             "calls": await store.list("call_jobs", order_id=order_id)}
+
+
+@app.get("/orders/{order_id}/plan")
+async def get_plan(order_id: str):
+    """What the buyer reviews before approving: spec, brief and suppliers per material."""
+    order = await store.get("orders", order_id)
+    if not order:
+        raise HTTPException(404, "Order not found")
+    return {"order_id": order_id, "status": order["status"],
+            "materials": [{k: m.get(k) for k in ("id", "name", "canonical_name", "qty", "unit",
+                                                  "needed_by", "spec", "search_brief", "suppliers")}
+                          for m in await store.list("materials", order_id=order_id)]}
+
+
+@app.put("/orders/{order_id}/plan")
+async def edit_plan(order_id: str, body: PlanEdit, buyer: str = "buyer"):
+    if not await store.get("orders", order_id):
+        raise HTTPException(404, "Order not found")
+    try:
+        await pipeline.update_plan(order_id, [m.model_dump() for m in body.materials], buyer)
+    except PermissionError as e:
+        raise HTTPException(409, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return await get_plan(order_id)
+
+
+@app.post("/orders/{order_id}/approve")
+async def approve(order_id: str, buyer: str = "buyer"):
+    """Human approval gate: the only way supplier calls start."""
+    if not await store.get("orders", order_id):
+        raise HTTPException(404, "Order not found")
+    try:
+        await pipeline.approve(order_id, buyer)
+    except PermissionError as e:
+        raise HTTPException(409, str(e)) from e
+    return await get_order(order_id)
 
 
 @app.get("/orders/{order_id}/comparison")

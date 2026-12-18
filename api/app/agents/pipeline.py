@@ -1,7 +1,10 @@
 """The agent pipeline: every step from order in to payment released.
 
-Order statuses move: new -> planning -> calling -> comparing -> awaiting_pick
--> ordered -> shipped -> delivered -> paid.
+Order statuses move: new -> planning -> sourcing -> awaiting_approval ->
+calling -> comparing -> awaiting_pick -> ordered -> shipped -> delivered -> paid.
+
+Nothing is called before a human approves the supplier lists (see AGENTS.md,
+"How the product's agents work together").
 
 Each step reads rows from the store, does its work, writes rows back and logs
 one activity line. See docs/SYSTEM_DESIGN.md, section "End-to-end flow".
@@ -27,10 +30,11 @@ async def set_order_status(order_id: str, status: str) -> None:
     await log("system", "agent", f"Order status: {status}", order_id)
 
 
-# ------------------------------------------------------------ 1. plan
+# ------------------------------------------------------------ 1. plan + 2. find suppliers
 
 async def run_order(order_id: str) -> None:
-    """Called right after POST /orders. Runs plan, overlap check, sourcing."""
+    """Called right after POST /orders. Master agent plans, material agents
+    find suppliers, then the order waits for a human at awaiting_approval."""
     order = await store.get("orders", order_id)
     await set_order_status(order_id, "planning")
 
@@ -41,30 +45,22 @@ async def run_order(order_id: str) -> None:
                "canonical_name": m["canonical_name"].strip().lower(),
                "qty": float(m["qty"]), "unit": m["unit"], "needed_by": order["due_date"],
                "spec": m.get("spec"), "search_brief": m.get("search_brief"),
-               "ranking": None, "recommended_quote_id": None}
+               "suppliers": [], "ranking": None, "recommended_quote_id": None}
         materials.append(await store.insert("materials", row))
     await log("Master agent", "agent",
               f"Planned {len(materials)} materials, one sourcing agent each", order_id)
 
     await refresh_overlaps()
 
-    await set_order_status(order_id, "calling")
-    # 2. one material agent per material, in parallel. Jobs are created before
-    # any call starts so "all calls finished" is never true too early.
-    job_lists = await asyncio.gather(*(prepare_material(order, m) for m in materials))
-    jobs = [j for jl in job_lists for j in jl]
-    if not jobs:
-        await compare(order_id)
-        return
-    slots = asyncio.Semaphore(settings.mazed_max_concurrent_calls)
-    await asyncio.gather(*(dispatch_call(j, slots) for j in jobs))
+    await set_order_status(order_id, "sourcing")
+    await asyncio.gather(*(find_material_suppliers(order, m) for m in materials))
+    await set_order_status(order_id, "awaiting_approval")
 
 
-# ------------------------------------------------------------ 2. material agents
-
-async def prepare_material(order: dict, material: dict) -> list[dict]:
+async def find_material_suppliers(order: dict, material: dict) -> list[dict]:
     """One material agent. Known suppliers from our order history come first,
-    then Grok searches the web for new ones to fill the list."""
+    then Grok searches the web for new ones. Saves the list on the material
+    for the buyer to review; does NOT call anyone."""
     agent = f"Material agent ({material['name']})"
     n = settings.suppliers_per_material
 
@@ -80,6 +76,60 @@ async def prepare_material(order: dict, material: dict) -> list[dict]:
     new = await grok.find_suppliers(material, order["location"], known, max(1, n - len(known)))
     await log(agent, "agent", f"Found {len(new)} new suppliers", order["id"])
     suppliers = known + [{**s, "previous_orders": 0} for s in new]
+    missing = sum(1 for s in suppliers if not s.get("phone"))
+    if missing:
+        await log(agent, "agent", f"{missing} suppliers have no phone number", order["id"])
+    await store.update("materials", material["id"], {"suppliers": suppliers})
+    return suppliers
+
+
+# ------------------------------------------------------------ 3. human approval
+
+async def update_plan(order_id: str, edits: list[dict], actor: str) -> None:
+    """Buyer edits before approval: spec and the supplier list (its order is the call order)."""
+    order = await store.get("orders", order_id)
+    if order["status"] != "awaiting_approval":
+        raise PermissionError(f"Order is {order['status']}, not awaiting_approval")
+    for e in edits:
+        m = await store.get("materials", e["material_id"])
+        if not m or m["order_id"] != order_id:
+            raise ValueError(f"Material {e['material_id']} is not part of this order")
+        fields = {}
+        if e.get("spec") is not None and e["spec"] != m.get("spec"):
+            fields["spec"] = e["spec"]
+        if e.get("suppliers") is not None:
+            fields["suppliers"] = [{"previous_orders": 0, "location": "", "source_url": None, **s}
+                                   for s in e["suppliers"]]
+        if fields:
+            await store.update("materials", m["id"], fields)
+            await log(actor, "human", f"Edited {', '.join(fields)} for {m['name']}", order_id)
+
+
+async def approve(order_id: str, actor: str) -> None:
+    """The only way calls start. Creates call jobs from the approved lists, in order."""
+    order = await store.get("orders", order_id)
+    if order["status"] != "awaiting_approval":
+        raise PermissionError(f"Order is {order['status']}, not awaiting_approval")
+    await store.update("orders", order_id, {"approved_by": actor, "approved_at": now_iso()})
+    await log(actor, "human", "Approved specs and supplier lists, calls can start", order_id)
+    await set_order_status(order_id, "calling")
+
+    materials = await store.list("materials", order_id=order_id)
+    job_lists = [await prepare_calls(order, m) for m in materials]
+    jobs = [j for jl in job_lists for j in jl]  # all jobs exist before any call starts
+    if not jobs:
+        await compare(order_id)
+        return
+    slots = asyncio.Semaphore(settings.mazed_max_concurrent_calls)
+    await asyncio.gather(*(dispatch_call(j, slots) for j in jobs))
+
+
+# ------------------------------------------------------------ 4. calls
+
+async def prepare_calls(order: dict, material: dict) -> list[dict]:
+    """Call jobs for the approved suppliers, in the approved order."""
+    agent = f"Material agent ({material['name']})"
+    suppliers = [s for s in (material.get("suppliers") or []) if s.get("phone")]
     to_call = suppliers[:settings.max_calls_per_material]
     if len(to_call) < len(suppliers):
         await log(agent, "agent", f"Listed {len(suppliers)} suppliers, calling the first {len(to_call)}",
@@ -132,6 +182,9 @@ async def find_fresh_quote(canonical: str, supplier: str) -> dict | None:
 
 
 async def dispatch_call(job: dict, slots: asyncio.Semaphore) -> None:
+    order = await store.get("orders", job["order_id"])
+    if not order.get("approved_by"):  # hard rule: no call without human approval
+        raise PermissionError("Order not approved, refusing to call")
     await log("Mazed", "agent", f"Calling {job['supplier']['name']} about {job['material_name']}",
               job["order_id"])
     try:
@@ -244,7 +297,7 @@ async def advance_status(order_id: str, status: str, actor: str) -> None:
 
 # ------------------------------------------------------------ team view
 
-OPEN = {"new", "planning", "calling", "comparing", "awaiting_pick"}
+OPEN = {"new", "planning", "sourcing", "awaiting_approval", "calling", "comparing", "awaiting_pick"}
 
 
 async def refresh_overlaps() -> list[dict]:

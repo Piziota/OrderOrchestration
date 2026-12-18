@@ -67,10 +67,11 @@ class SupabaseStore:
         self.base = url.rstrip("/") + "/rest/v1"
         self.headers = {
             "apikey": key,
-            "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
             "Prefer": "return=representation",
         }
+        if key.startswith("eyJ"):  # legacy JWT service_role key; new sb_secret_ keys go in apikey only
+            self.headers["Authorization"] = f"Bearer {key}"
 
     async def _req(self, method: str, table: str, params=None, json=None) -> list[dict]:
         async with httpx.AsyncClient(timeout=20) as c:
@@ -91,7 +92,9 @@ class SupabaseStore:
         return rows[0] if rows else None
 
     async def list(self, table: str, **filters: Any) -> list[dict]:
-        params = {"select": "*", **{k: f"eq.{v}" for k, v in filters.items()}}
+        def q(v: Any) -> str:  # quote strings so names with commas or brackets work
+            return f'eq."{v}"' if isinstance(v, str) else f"eq.{v}"
+        params = {"select": "*", **{k: q(v) for k, v in filters.items()}}
         return await self._req("GET", table, params=params)
 
 
