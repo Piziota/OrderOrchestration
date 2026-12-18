@@ -20,7 +20,7 @@ import httpx
 from .config import settings
 
 TABLES = ["buyers", "orders", "materials", "call_jobs", "quotes", "notes",
-          "purchase_orders", "overlaps", "activity"]
+          "purchase_orders", "overlap_alerts", "activity"]
 
 
 def now_iso() -> str:

@@ -308,7 +308,7 @@ async def refresh_overlaps() -> list[dict]:
         if m["order_id"] in orders:
             groups.setdefault(m["canonical_name"], []).append(m)
 
-    existing = {o["canonical_name"]: o for o in await store.list("overlaps")}
+    existing = {o["canonical_name"]: o for o in await store.list("overlap_alerts")}
     result = []
     for name, mats in groups.items():
         order_ids = sorted({m["order_id"] for m in mats})
@@ -318,9 +318,9 @@ async def refresh_overlaps() -> list[dict]:
                "buyer_ids": sorted({orders[i]["buyer_id"] for i in order_ids}),
                "total_qty": round(sum(m["qty"] for m in mats), 2), "unit": mats[0]["unit"]}
         if name in existing:
-            row = await store.update("overlaps", existing[name]["id"], row)
+            row = await store.update("overlap_alerts", existing[name]["id"], row)
         else:
-            row = await store.insert("overlaps", {"id": new_id("ovl"), "combined": False, **row})
+            row = await store.insert("overlap_alerts", {"id": new_id("ovl"), "combined": False, **row})
             await log("Overlap check", "agent",
                       f"{len(order_ids)} orders need {name} ({row['total_qty']} {row['unit']})")
         result.append(row)
@@ -330,7 +330,7 @@ async def refresh_overlaps() -> list[dict]:
 async def combine_overlap(overlap_id: str, actor: str) -> dict:
     """TODO(grok-stream): ask the best supplier for one quote on the total quantity.
     For now this marks the overlap as combined and logs it."""
-    ovl = await store.update("overlaps", overlap_id, {"combined": True})
+    ovl = await store.update("overlap_alerts", overlap_id, {"combined": True})
     await log(actor, "human",
               f"Combined {ovl['canonical_name']} across {len(ovl['order_ids'])} orders "
               f"({ovl['total_qty']} {ovl['unit']})")

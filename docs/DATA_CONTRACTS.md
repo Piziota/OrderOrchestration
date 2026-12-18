@@ -80,7 +80,7 @@ Call result fields plus `id`, `order_id`, `material_id`, `material_canonical`, `
  "chain_order_id": 7, "status": "ordered"}
 ```
 
-## Overlap (`overlaps` table)
+## Overlap (`overlap_alerts` table)
 
 ```json
 {"id": "ovl-…", "canonical_name": "steel sheet 2mm", "order_ids": ["ord-1", "ord-2"],

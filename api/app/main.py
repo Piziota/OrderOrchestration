@@ -165,7 +165,7 @@ async def overlaps():
 
 @app.post("/overlaps/{overlap_id}/combine")
 async def combine(overlap_id: str, actor: str = "buyer"):
-    if not await store.get("overlaps", overlap_id):
+    if not await store.get("overlap_alerts", overlap_id):
         raise HTTPException(404, "Overlap not found")
     return await pipeline.combine_overlap(overlap_id, actor)
 

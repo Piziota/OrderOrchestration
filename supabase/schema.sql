@@ -108,7 +108,7 @@ create table if not exists purchase_orders (
   status_tx_hash text
 );
 
-create table if not exists overlaps (
+create table if not exists overlap_alerts (   -- not "overlaps": reserved word in Postgres
   id text primary key,
   canonical_name text not null unique,
   order_ids jsonb not null,
@@ -136,4 +136,15 @@ insert into buyers (id, name) values
 on conflict (id) do nothing;
 
 -- Live updates for the team board and activity feed
-alter publication supabase_realtime add table orders, activity, overlaps;
+-- Backend uses the secret key (bypasses RLS); anon clients get nothing.
+alter table buyers enable row level security;
+alter table orders enable row level security;
+alter table materials enable row level security;
+alter table call_jobs enable row level security;
+alter table quotes enable row level security;
+alter table notes enable row level security;
+alter table purchase_orders enable row level security;
+alter table overlap_alerts enable row level security;
+alter table activity enable row level security;
+
+alter publication supabase_realtime add table orders, activity, overlap_alerts;
