@@ -18,6 +18,8 @@ from pydantic import BaseModel, Field
 class OrderStatus(str, Enum):
     new = "new"
     planning = "planning"
+    sourcing = "sourcing"
+    awaiting_approval = "awaiting_approval"
     calling = "calling"
     comparing = "comparing"
     awaiting_pick = "awaiting_pick"
@@ -55,6 +57,24 @@ class SelectionRequest(BaseModel):
     selections: list[Selection]
 
 
+class SupplierIn(BaseModel):
+    name: str
+    phone: str = ""
+    location: str = ""
+    source_url: Optional[str] = None
+    previous_orders: int = 0
+
+
+class MaterialPlanEdit(BaseModel):
+    material_id: str
+    spec: Optional[str] = None
+    suppliers: Optional[list[SupplierIn]] = Field(default=None, description="Full list in call order; omit to keep")
+
+
+class PlanEdit(BaseModel):
+    materials: list[MaterialPlanEdit]
+
+
 class StatusUpdate(BaseModel):
     status: OrderStatus  # only shipped or delivered are accepted
 
@@ -79,6 +99,7 @@ class Material(BaseModel):
     needed_by: date
     spec: Optional[str] = Field(default=None, description="Exact requirement the supplier must confirm, e.g. '8 mm diameter, tensile strength 1000 kg'")
     search_brief: Optional[str] = Field(default=None, description="Master agent's brief: what supplier to look for")
+    suppliers: list["Supplier"] = Field(default_factory=list, description="Material agent's list; after approval, the call order")
 
 
 class Supplier(BaseModel):
@@ -188,6 +209,8 @@ class Order(BaseModel):
     location: str
     status: OrderStatus
     created_at: datetime
+    approved_by: Optional[str] = None
+    approved_at: Optional[datetime] = None
     materials: list[Material] = []
     purchase_orders: list[PurchaseOrder] = []
 
@@ -222,3 +245,6 @@ class Activity(BaseModel):
 class Buyer(BaseModel):
     id: str
     name: str
+
+
+Material.model_rebuild()

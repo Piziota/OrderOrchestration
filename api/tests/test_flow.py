@@ -19,10 +19,17 @@ from app.store import store  # noqa: E402
 client = TestClient(app)
 
 
-def new_order(customer: str, buyer: str) -> dict:
+def new_order(customer: str, buyer: str, approve: bool = True) -> dict:
+    """Create an order; by default also approve it like a buyer would."""
     r = client.post("/orders", json={"customer": customer, "product": "Bracket assemblies",
                                      "quantity": 500, "due_date": "2027-02-15",
                                      "buyer_id": buyer})
+    assert r.status_code == 200, r.text
+    order = r.json()
+    assert order["status"] == "awaiting_approval"
+    if not approve:
+        return order
+    r = client.post(f"/orders/{order['id']}/approve?buyer={buyer}")
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -159,3 +166,52 @@ def test_mazed_webhook_parsing_total_price_only():
                                                 "payment_terms": "50% advance, 50% 30 days after delivery"}}})
     assert res["call_id"] == "call-1" and res["can_supply"] is True
     assert res["total_price_eur"] == 1500.0 and res["unit_price_eur"] is None
+
+
+def test_nothing_is_called_before_approval():
+    store.reset()
+    order = new_order("BMW", "buyer-a", approve=False)
+    assert order["calls"] == []
+    plan = client.get(f"/orders/{order['id']}/plan").json()
+    for m in plan["materials"]:
+        assert m["spec"] and m["search_brief"]
+        assert len(m["suppliers"]) == 10
+        assert all(s["phone"] for s in m["suppliers"])
+    # comparison and selections are not possible yet
+    assert client.post(f"/orders/{order['id']}/selections", json={"selections": []}).status_code == 409
+
+
+def test_buyer_edits_change_the_calls():
+    from app.config import settings
+    store.reset()
+    order = new_order("BMW", "buyer-a", approve=False)
+    plan = client.get(f"/orders/{order['id']}/plan").json()
+    steel = next(m for m in plan["materials"] if m["canonical_name"] == "steel sheet 2mm")
+    chosen = list(reversed(steel["suppliers"][:3]))  # keep 3, reverse the call order
+    chosen.append({"name": "Buyer Added GmbH", "phone": "+431999"})
+    r = client.put(f"/orders/{order['id']}/plan?buyer=buyer-a", json={"materials": [
+        {"material_id": steel["id"], "spec": "DC04 instead of DC01, 2 mm", "suppliers": chosen}]})
+    assert r.status_code == 200, r.text
+
+    approved = client.post(f"/orders/{order['id']}/approve?buyer=buyer-a").json()
+    calls = [c for c in approved["calls"] if c["material_id"] == steel["id"]]
+    assert [c["supplier"]["name"] for c in calls] == [s["name"] for s in chosen][:settings.max_calls_per_material]
+    assert all(c["spec"] == "DC04 instead of DC01, 2 mm" for c in calls)
+
+    feed = client.get("/activity?limit=1000").json()
+    assert any(a["actor_type"] == "human" and a["action"].startswith("Approved") for a in feed)
+    # approving twice or editing after approval is refused
+    assert client.post(f"/orders/{order['id']}/approve").status_code == 409
+    assert client.put(f"/orders/{order['id']}/plan", json={"materials": []}).status_code == 409
+
+
+def test_dispatch_refuses_unapproved_order():
+    import asyncio
+    import pytest
+    from app.agents import pipeline
+    store.reset()
+    order = new_order("BMW", "buyer-a", approve=False)
+    job = {"id": "call-x", "order_id": order["id"], "supplier": {"name": "X", "phone": "1"},
+           "material_name": "Steel"}
+    with pytest.raises(PermissionError):
+        asyncio.run(pipeline.dispatch_call(job, asyncio.Semaphore(1)))

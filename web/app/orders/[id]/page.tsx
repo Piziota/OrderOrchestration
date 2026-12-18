@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import type { MaterialComparison, Order } from "@/lib/types";
 import { StatusBadge } from "@/components/StatusBadge";
+import { ApprovalPanel } from "@/components/ApprovalPanel";
 
 export default function OrderPage() {
   const { id } = useParams<{ id: string }>();
@@ -62,7 +63,14 @@ export default function OrderPage() {
         </p>
       )}
 
-      {comp.map((m) => (
+      {order.status === "awaiting_approval" && (
+        <ApprovalPanel orderId={order.id} buyer={order.buyer_id} onApproved={load} />
+      )}
+      {(order.status === "planning" || order.status === "sourcing") && (
+        <p className="muted">Agents are planning materials and finding suppliers…</p>
+      )}
+
+      {order.status !== "awaiting_approval" && comp.map((m) => (
         <div className="card" key={m.material_id} style={{ marginTop: 16 }}>
           <h2 style={{ marginTop: 0 }}>{m.material_name} <span className="muted">{m.qty} {m.unit}</span></h2>
           {specOf(m.material_id) && <p className="muted" style={{ marginTop: -6 }}>Spec: {specOf(m.material_id)}</p>}

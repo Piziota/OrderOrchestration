@@ -3,6 +3,8 @@
 --   alter table materials add column if not exists search_brief text;
 --   alter table purchase_orders add column if not exists material_canonical text;
 --   alter table materials add column if not exists spec text;
+--   alter table materials add column if not exists suppliers jsonb not null default '[]';
+--   alter table orders add column if not exists approved_by text, add column if not exists approved_at timestamptz;
 --   alter table call_jobs add column if not exists spec text;
 --   alter table quotes add column if not exists can_supply boolean not null default true,
 --     add column if not exists total_price_eur numeric, add column if not exists quote_valid_until date,
@@ -25,6 +27,8 @@ create table if not exists orders (
   location text not null default 'Vienna, Austria',
   notes text,
   status text not null default 'new',
+  approved_by text,                 -- buyer who approved specs and supplier lists
+  approved_at timestamptz,
   created_at timestamptz not null default now()
 );
 
@@ -37,7 +41,8 @@ create table if not exists materials (
   unit text not null,
   needed_by date,
   spec text,                        -- exact requirement the supplier must confirm on the call
-  search_brief text,               -- master agent's brief for the material agent
+  search_brief text,                -- master agent's brief for the material agent
+  suppliers jsonb not null default '[]', -- material agent's list; after approval, the call order
   ranking jsonb,
   recommended_quote_id text
 );
@@ -103,7 +108,7 @@ create table if not exists purchase_orders (
   status_tx_hash text
 );
 
-create table if not exists overlaps (
+create table if not exists overlap_alerts (   -- not "overlaps": reserved word in Postgres
   id text primary key,
   canonical_name text not null unique,
   order_ids jsonb not null,
@@ -131,4 +136,15 @@ insert into buyers (id, name) values
 on conflict (id) do nothing;
 
 -- Live updates for the team board and activity feed
-alter publication supabase_realtime add table orders, activity, overlaps;
+-- Backend uses the secret key (bypasses RLS); anon clients get nothing.
+alter table buyers enable row level security;
+alter table orders enable row level security;
+alter table materials enable row level security;
+alter table call_jobs enable row level security;
+alter table quotes enable row level security;
+alter table notes enable row level security;
+alter table purchase_orders enable row level security;
+alter table overlap_alerts enable row level security;
+alter table activity enable row level security;
+
+alter publication supabase_realtime add table orders, activity, overlap_alerts;

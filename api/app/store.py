@@ -20,7 +20,7 @@ import httpx
 from .config import settings
 
 TABLES = ["buyers", "orders", "materials", "call_jobs", "quotes", "notes",
-          "purchase_orders", "overlaps", "activity"]
+          "purchase_orders", "overlap_alerts", "activity"]
 
 
 def now_iso() -> str:
@@ -67,10 +67,11 @@ class SupabaseStore:
         self.base = url.rstrip("/") + "/rest/v1"
         self.headers = {
             "apikey": key,
-            "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
             "Prefer": "return=representation",
         }
+        if key.startswith("eyJ"):  # legacy JWT service_role key; new sb_secret_ keys go in apikey only
+            self.headers["Authorization"] = f"Bearer {key}"
 
     async def _req(self, method: str, table: str, params=None, json=None) -> list[dict]:
         async with httpx.AsyncClient(timeout=20) as c:
@@ -91,6 +92,8 @@ class SupabaseStore:
         return rows[0] if rows else None
 
     async def list(self, table: str, **filters: Any) -> list[dict]:
+        # eq. takes the raw value (httpx URL-encodes it). Do not wrap in quotes:
+        # PostgREST would then match the quote characters too.
         params = {"select": "*", **{k: f"eq.{v}" for k, v in filters.items()}}
         return await self._req("GET", table, params=params)
 
