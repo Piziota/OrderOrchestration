@@ -52,7 +52,7 @@ export default function OrdersPage() {
         <label>Buyer</label>
         <input readOnly value={form.buyer_id} />
         <div style={{ marginTop: 16 }}>
-          <button disabled={busy}>{busy ? "Agents working…" : "Draft material plan"}</button>
+          <button disabled={busy}>{busy ? "Master agent is planning (up to ~1 min)…" : "Plan and find suppliers"}</button>
         </div>
         {error && <p className="error">{error}</p>}
       </form>

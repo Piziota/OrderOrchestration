@@ -42,6 +42,9 @@ def new_order(customer: str, buyer: str, approve=True) -> dict:
                                      "quantity": 500, "due_date": "2027-02-15",
                                      "buyer_id": buyer})
     assert r.status_code == 200, r.text
+    assert r.json()["status"] == "sourcing"
+    r = client.post(f"/orders/{r.json()['id']}/source", headers=headers)
+    assert r.status_code == 200, r.text
     draft = r.json()
     assert draft["status"] == "awaiting_approval" and not draft["calls"]
     if not approve:
@@ -223,6 +226,8 @@ def test_access_and_approval():
     draft = client.post("/orders", json=body).json()
     path = "/orders/" + draft["id"]
     other = {"Authorization": "Bearer " + "b" * 40}
+    assert client.post(path + "/source", headers=other).status_code == 403
+    assert client.post(path + "/source").status_code == 200
     assert client.post(path + "/approve", headers=other).status_code == 403
     assert not store.tables["call_jobs"]
     assert client.post(path + "/approve").status_code == 200
@@ -470,3 +475,37 @@ def test_directory_rejects_nonpublic_addresses():
     from app.directory import fetch_page
     assert asyncio.run(fetch_page("https://127.0.0.1/contact")) == ""
     assert asyncio.run(fetch_page("https://169.254.169.254/")) == ""
+
+
+def test_one_failed_search_does_not_fail_the_order(monkeypatch):
+    from app.integrations import grok
+    real = grok.find_suppliers
+
+    async def flaky(material, location, known, n):
+        if material["canonical_name"] == "m8 bolt zinc":
+            import httpx
+            raise httpx.ReadTimeout("")
+        return await real(material, location, known, n)
+
+    store.reset()
+    monkeypatch.setattr(grok, "find_suppliers", flaky)
+    order = new_order("BMW", "buyer-a", approve=False)
+    assert order["status"] == "awaiting_approval"
+    plan = client.get(f"/orders/{order['id']}/plan").json()
+    bolts = next(m for m in plan["materials"] if m["canonical_name"] == "m8 bolt zinc")
+    assert bolts["suppliers"] == []
+    feed = [a["action"] for a in client.get("/activity?limit=100").json()]
+    assert any("Search failed (ReadTimeout)" in a for a in feed)
+
+
+def test_per_material_sourcing_is_idempotent():
+    store.reset()
+    r = client.post("/orders", json={"customer": "X", "product": "Brackets", "quantity": 10,
+                                     "due_date": "2027-01-01", "buyer_id": "buyer-a"}).json()
+    mats = r["materials"]
+    for m in mats:
+        first = client.post(f"/orders/{r['id']}/materials/{m['id']}/source").json()
+        again = client.post(f"/orders/{r['id']}/materials/{m['id']}/source").json()
+        assert first["sourcing_status"] == again["sourcing_status"] == "done"
+        assert first["suppliers"] == again["suppliers"]
+    assert client.get(f"/orders/{r['id']}").json()["status"] == "awaiting_approval"

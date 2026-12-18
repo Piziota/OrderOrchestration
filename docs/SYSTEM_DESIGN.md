@@ -32,6 +32,9 @@ Rule: only the backend talks to Grok, Mazed and Avalanche. Keys stay on the serv
 
 Order statuses: `new → planning → sourcing → awaiting_approval → sourcing → calling → comparing → awaiting_pick → ordered → shipped → delivered → paid`.
 
+
+`POST /orders` runs the master agent (step 2) and stops at `sourcing`. The dashboard then calls `POST /orders/{id}/materials/{mid}/source` once per material, in parallel, so every web search gets the host's full 300 s; when all are done or failed the order moves to `awaiting_approval`. A failed search does not fail the order. `POST /orders/{id}/approve` runs steps 5b onward. See `AGENTS.md`, "How the product's agents work together".
+
 1. **Order in.** `POST /orders` saves the order (`new`) and runs the pipeline.
 2. **Plan.** Master agent: Grok turns the order into materials with canonical names and a `search_brief` per material that tells its material agent what supplier to look for (`planning`).
 3. **Overlap check.** Open orders are grouped by canonical material; 2+ orders = overlap alert.
@@ -60,7 +63,10 @@ Order statuses: `new → planning → sourcing → awaiting_approval → sourcin
 | Endpoint | Called by | Does |
 | --- | --- | --- |
 | `GET /health` | anyone | Mock switches and store type |
-| `POST /orders` | web | Create order and run the pipeline |
+| `POST /orders` | web | Create order; master agent plans materials; stops at `sourcing` |
+| `POST /orders/{id}/materials/{mid}/source` | web (once per material, in parallel) | One material agent: history + Grok web search; idempotent |
+| `POST /orders/{id}/source` | tests, scripts | All material agents in one request |
+
 | `POST /orders/{id}/approve` | assigned buyer | Queue approved calls |
 | `POST /calls/tick` | authenticated scheduler or UI | Check timeouts and dispatch queued calls |
 | `GET /orders` · `GET /orders/{id}` | web | Orders; one order with materials, calls, purchase orders |

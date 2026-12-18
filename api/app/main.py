@@ -67,8 +67,31 @@ async def create_order(body: OrderCreate, buyer: str = Depends(identity)):
              "status": "new", "created_at": now_iso()}
     await store.insert("orders", order)
     await log(body.buyer_id, "human", f"Created order: {body.customer}, {body.product}", order["id"])
-    await pipeline.run_order(order["id"])
+    # Master agent only (status ends at `sourcing`). Then run the material
+    # agents: POST /orders/{id}/materials/{mid}/source each (dashboard, one
+    # request per material) or POST /orders/{id}/source (all at once). Nothing is
+    # called until a buyer approves via POST /orders/{id}/approve.
+    await pipeline.plan_order(order["id"])
     return await get_order(order["id"])
+
+
+@team.post("/orders/{order_id}/source")
+async def source_all(order_id: str, assigned: dict = Depends(owner)):
+    """Run every pending material agent in this one request (tests, scripts)."""
+    if not await store.get("orders", order_id):
+        raise HTTPException(404, "Order not found")
+    for m in await store.list("materials", order_id=order_id):
+        await pipeline.source_material(order_id, m["id"])
+    return await get_order(order_id)
+
+
+@team.post("/orders/{order_id}/materials/{material_id}/source")
+async def source_one(order_id: str, material_id: str, assigned: dict = Depends(owner)):
+    """Run one material agent (the dashboard calls this once per material, in parallel)."""
+    try:
+        return await pipeline.source_material(order_id, material_id)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
 
 
 @team.get("/orders/{order_id}/plan")

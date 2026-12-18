@@ -103,6 +103,8 @@ class Material(BaseModel):
     spec: Optional[str] = Field(default=None, description="Exact requirement the supplier must confirm, e.g. '8 mm diameter, tensile strength 1000 kg'")
     search_brief: Optional[str] = Field(default=None, description="Master agent's brief: what supplier to look for")
     suppliers: list["Supplier"] = Field(default_factory=list, description="Material agent's list; after approval, the call order")
+    sourcing_status: str = Field(default="pending", description="pending | running | done | failed")
+    sourcing_started_at: Optional[datetime] = None
 
 
 class Supplier(BaseModel):

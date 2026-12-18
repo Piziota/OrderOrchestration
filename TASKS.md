@@ -26,8 +26,8 @@ Phases and gates: `docs/SYSTEM_DESIGN.md`, "Build plan". Do not start phase 3 ta
 | ID | Task | Acceptance criteria | Owner | Status | Depends on |
 | --- | --- | --- | --- | --- | --- |
 | GROK-DIRECTORY | Supplier directory | Local directory, phone checks and benchmark harness tested. Live tables created. Live Grok benchmark pending | Codex | doing | |
-| GROK-1 | Real planning call | With `MOCK_GROK=false` and `XAI_API_KEY` set, a BMW order returns 2 to 6 sensible materials with canonical names and search briefs | | todo | |
-| GROK-2 | Web search for suppliers | Code done (Responses API + `web_search` tool). Check with a live key: real suppliers with source URLs and phone numbers | | todo | GROK-1 |
+| GROK-1 | Real planning call | With `MOCK_GROK=false` and `XAI_API_KEY` set, a BMW order returns 2 to 6 sensible materials with canonical names and search briefs. Verified live: steel sheet + quench-and-temper + zinc plating, ~55 s | Claude | done | |
+| GROK-2 | Web search for suppliers | Code done (Responses API + `web_search` tool). Verified live 18 Dec: 25 real suppliers for the BMW bracket, all with phone and source URL | Claude | done | GROK-1 |
 | GROK-3 | Real ranking | `rank_quotes` returns a ranking with one-line reasons; team notes visibly change the order | | todo | GROK-1 |
 | GROK-4 | Combine overlaps | `combine_overlap` asks the best supplier for one quote on the total quantity and stores it | | todo | MAZED-2 |
 | GROK-6 | Master briefs + supplier history | Master agent writes a `search_brief` per material; material agents put suppliers from past purchase orders first, then search for new ones; ranking sees the history | Claude | done | |
@@ -39,7 +39,7 @@ Phases and gates: `docs/SYSTEM_DESIGN.md`, "Build plan". Do not start phase 3 ta
 | --- | --- | --- | --- | --- | --- |
 | APPROVAL-1 | Backend: stop before calling | After material agents finish, order status is `awaiting_approval` and no call job exists yet. `GET /orders/{id}/plan` returns per material: spec, search brief, supplier list (name, phone, location, source URL, previous orders). `PUT /orders/{id}/plan` saves buyer edits (spec, remove/add/reorder suppliers). `POST /orders/{id}/approve?buyer=` creates call jobs from the approved list in that order, logs a human activity row, sets `calling`. Calling before approval returns 409. Tests cover: no calls before approval, edits change the call jobs, approval starts calls | Claude | done | |
 | APPROVAL-2 | Web: approval screen | Order page in `awaiting_approval` shows each material with editable spec, the supplier list (phone, source link, "ordered before" badge), remove / add / move up-down, and one "Approve and start calls" button | Claude | done | APPROVAL-1 |
-| APPROVAL-3 | Phone numbers from Grok | `find_suppliers` returns the phone number from the supplier's own site for every supplier; suppliers without a number are flagged in the approval screen | | todo | GROK-2 |
+| APPROVAL-3 | Phone numbers from Grok | `find_suppliers` returns the phone number from the supplier's own site for every supplier; suppliers without a number are flagged in the approval screen | Claude | done | GROK-2 |
 
 ## Mazed stream
 

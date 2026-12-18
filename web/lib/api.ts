@@ -26,6 +26,8 @@ export const api = {
     buyer_id: string; location?: string;
   }) => call<Order>("/orders", { method: "POST", body: JSON.stringify(body) }),
   plan: (id: string) => call<Plan>(`/orders/${id}/plan`),
+  sourceMaterial: (id: string, materialId: string) =>
+    call<unknown>(`/orders/${id}/materials/${materialId}/source`, { method: "POST" }),
   editPlan: (id: string, buyer: string,
     materials: { material_id: string; spec?: string; suppliers?: Supplier[] }[]) =>
     call<Plan>(`/orders/${id}/plan?buyer=${encodeURIComponent(buyer)}`, {

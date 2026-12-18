@@ -41,7 +41,12 @@ strength 1000 kg, zinc plated".
 search_brief: one sentence for the sourcing agent: supplier type, spec or
 grade, certifications if relevant, e.g. "Steel service centre stocking
 cold-rolled DC01 sheet 2 mm, cut to size".
-Return 2 to 6 materials. Quantities must match the order size."""
+Return 2 to 6 lines. Quantities must match the order size, including scrap.
+List what a manufacturer would buy from outside: raw materials, bought-in parts
+(fasteners, hinges) and outsourced processes. Processes a manufacturer would
+normally send out (zinc plating, galvanising, powder coating, heat treatment,
+anodising) are ONE line each with unit "service" and the quantity in parts or
+kg, briefed for a job shop, not as the chemicals or anodes they use."""
 
 SEARCH_PROMPT = """Find up to {n} distinct industrial suppliers matching the material, grade,
 specification and destination. Use web search, including local-language terms.
@@ -101,7 +106,9 @@ async def _ask(system: str, user: str, search: bool = False, retry: bool = True)
     }
     if search:
         body["tools"] = [{"type": "web_search"}]
-    async with httpx.AsyncClient(timeout=120) as c:
+    # Web search browses several pages; reasoning models think first. Stay under
+    # the host's 300 s request limit.
+    async with httpx.AsyncClient(timeout=httpx.Timeout(270 if search else 150, connect=15)) as c:
         r = await c.post(f"{settings.xai_base_url}/responses",
                          headers={"Authorization": f"Bearer {settings.xai_api_key}"},
                          json=body)
