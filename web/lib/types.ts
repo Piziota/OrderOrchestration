@@ -14,6 +14,7 @@ export interface Material {
   needed_by: string;
   spec: string | null;
   search_brief: string | null;
+  sourcing_status?: "pending" | "running" | "done" | "failed";
   recommended_quote_id: string | null;
 }
 

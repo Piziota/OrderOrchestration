@@ -25,6 +25,9 @@ def new_order(customer: str, buyer: str, approve: bool = True) -> dict:
                                      "quantity": 500, "due_date": "2027-02-15",
                                      "buyer_id": buyer})
     assert r.status_code == 200, r.text
+    assert r.json()["status"] == "sourcing"
+    r = client.post(f"/orders/{r.json()['id']}/source")
+    assert r.status_code == 200, r.text
     order = r.json()
     assert order["status"] == "awaiting_approval"
     if not approve:
@@ -231,3 +234,37 @@ def test_agent_failure_marks_order_failed(monkeypatch):
     assert r.json()["status"] == "failed"
     feed = client.get("/activity?limit=50").json()
     assert any("model not found" in a["action"] for a in feed)
+
+
+def test_one_failed_search_does_not_fail_the_order(monkeypatch):
+    from app.integrations import grok
+    real = grok.find_suppliers
+
+    async def flaky(material, location, known, n):
+        if material["canonical_name"] == "m8 bolt zinc":
+            import httpx
+            raise httpx.ReadTimeout("")
+        return await real(material, location, known, n)
+
+    store.reset()
+    monkeypatch.setattr(grok, "find_suppliers", flaky)
+    order = new_order("BMW", "buyer-a", approve=False)
+    assert order["status"] == "awaiting_approval"
+    plan = client.get(f"/orders/{order['id']}/plan").json()
+    bolts = next(m for m in plan["materials"] if m["canonical_name"] == "m8 bolt zinc")
+    assert bolts["suppliers"] == []
+    feed = [a["action"] for a in client.get("/activity?limit=100").json()]
+    assert any("Search failed (ReadTimeout)" in a for a in feed)
+
+
+def test_per_material_sourcing_is_idempotent():
+    store.reset()
+    r = client.post("/orders", json={"customer": "X", "product": "Brackets", "quantity": 10,
+                                     "due_date": "2027-01-01", "buyer_id": "buyer-a"}).json()
+    mats = r["materials"]
+    for m in mats:
+        first = client.post(f"/orders/{r['id']}/materials/{m['id']}/source").json()
+        again = client.post(f"/orders/{r['id']}/materials/{m['id']}/source").json()
+        assert first["sourcing_status"] == again["sourcing_status"] == "done"
+        assert first["suppliers"] == again["suppliers"]
+    assert client.get(f"/orders/{r['id']}").json()["status"] == "awaiting_approval"

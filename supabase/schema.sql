@@ -5,6 +5,8 @@
 --   alter table materials add column if not exists spec text;
 --   alter table materials add column if not exists suppliers jsonb not null default '[]';
 --   alter table orders add column if not exists approved_by text, add column if not exists approved_at timestamptz;
+--   alter table materials add column if not exists sourcing_status text not null default 'pending',
+--     add column if not exists sourcing_started_at timestamptz;
 --   alter table call_jobs add column if not exists spec text;
 --   alter table quotes add column if not exists can_supply boolean not null default true,
 --     add column if not exists total_price_eur numeric, add column if not exists quote_valid_until date,
@@ -43,6 +45,8 @@ create table if not exists materials (
   spec text,                        -- exact requirement the supplier must confirm on the call
   search_brief text,                -- master agent's brief for the material agent
   suppliers jsonb not null default '[]', -- material agent's list; after approval, the call order
+  sourcing_status text not null default 'pending', -- pending | running | done | failed
+  sourcing_started_at timestamptz,
   ranking jsonb,
   recommended_quote_id text
 );
