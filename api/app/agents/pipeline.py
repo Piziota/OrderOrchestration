@@ -34,7 +34,17 @@ async def set_order_status(order_id: str, status: str) -> None:
 
 async def run_order(order_id: str) -> None:
     """Called right after POST /orders. Master agent plans, material agents
-    find suppliers, then the order waits for a human at awaiting_approval."""
+    find suppliers, then the order waits for a human at awaiting_approval.
+    Any agent error marks the order failed and puts the reason in the feed."""
+    try:
+        await _run_order(order_id)
+    except Exception as e:  # noqa: BLE001 - surface any agent failure to the buyer
+        print(f"run_order {order_id} failed: {e!r}")
+        await log("system", "agent", f"Failed: {str(e)[:300]}", order_id)
+        await set_order_status(order_id, "failed")
+
+
+async def _run_order(order_id: str) -> None:
     order = await store.get("orders", order_id)
     await set_order_status(order_id, "planning")
 

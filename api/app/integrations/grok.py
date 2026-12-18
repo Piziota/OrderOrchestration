@@ -86,6 +86,10 @@ def _parse_json(text: str) -> dict[str, Any]:
         return json.loads(text[start:end + 1])
 
 
+class GrokError(RuntimeError):
+    """Grok API answered with an error. The message carries Grok's own error text."""
+
+
 async def _ask(system: str, user: str, search: bool = False, retry: bool = True) -> dict[str, Any]:
     body: dict[str, Any] = {
         "model": settings.grok_model,
@@ -98,7 +102,10 @@ async def _ask(system: str, user: str, search: bool = False, retry: bool = True)
         r = await c.post(f"{settings.xai_base_url}/responses",
                          headers={"Authorization": f"Bearer {settings.xai_api_key}"},
                          json=body)
-        r.raise_for_status()
+        if r.status_code >= 400:
+            detail = r.text[:500]
+            print(f"Grok API error {r.status_code} (model {settings.grok_model}): {detail}")
+            raise GrokError(f"Grok API {r.status_code}: {detail}")
         text = _extract_text(r.json())
     try:
         return _parse_json(text)
